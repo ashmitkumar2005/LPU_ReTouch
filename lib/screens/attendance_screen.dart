@@ -1,12 +1,17 @@
 import 'package:flutter/material.dart';
+
+import '../core/theme/app_text_styles.dart';
 import '../core/theme/design_tokens.dart';
+import '../models/attendance_models.dart';
 import '../services/attendance_service.dart';
 import '../services/auth_service.dart';
 import '../widgets/animated_list_item.dart';
-import '../widgets/app_card.dart';
-import '../widgets/shimmer_loading.dart';
 import '../widgets/error_retry_widget.dart';
-import '../core/theme/app_text_styles.dart';
+import '../widgets/neumorphic_surface.dart';
+import '../widgets/shimmer_loading.dart';
+import 'attendance_detail_screen.dart';
+import '../main.dart';
+import 'attendance_rectification_screen.dart';
 
 class AttendanceScreen extends StatefulWidget {
   const AttendanceScreen({super.key});
@@ -17,7 +22,7 @@ class AttendanceScreen extends StatefulWidget {
 
 class _AttendanceScreenState extends State<AttendanceScreen> {
   final AttendanceService _service = AttendanceService(AuthService());
-  List<dynamic>? _attendanceData;
+  List<AttendanceCourse>? _courses;
   bool _isLoading = true;
   String? _error;
 
@@ -27,26 +32,18 @@ class _AttendanceScreenState extends State<AttendanceScreen> {
     _fetchData();
   }
 
-  Future<void> _fetchData() async {
+  Future<void> _fetchData({bool forceRefresh = false}) async {
     setState(() {
       _isLoading = true;
       _error = null;
     });
 
     try {
-      final data = await _service.fetchAttendance();
-      // Inspecting data to build UI
-      print('Attendance Data: $data');
-      
+      final courses = await _service.fetchAttendanceCourses(forceRefresh: forceRefresh);
+      courses.sort((a, b) => (a.totalPercent ?? 0).compareTo(b.totalPercent ?? 0));
+      if (!mounted) return;
       setState(() {
-        final List<dynamic> list = (data is List) ? data : (data['data'] ?? []);
-        // Sort from low to high percentage
-        list.sort((a, b) {
-          final aVal = double.tryParse(a['Total_Perc']?.toString().replaceAll(RegExp(r'[^0-9.]'), '') ?? '0') ?? 0.0;
-          final bVal = double.tryParse(b['Total_Perc']?.toString().replaceAll(RegExp(r'[^0-9.]'), '') ?? '0') ?? 0.0;
-          return aVal.compareTo(bVal);
-        });
-        _attendanceData = list;
+        _courses = courses;
         _isLoading = false;
       });
     } catch (e) {
@@ -60,8 +57,14 @@ class _AttendanceScreenState extends State<AttendanceScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: AppColors.bgDashboard,
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+
+    return TabSwipeArea(
+      index: 2,
+      child: Scaffold(
+      backgroundColor: isDark
+          ? NeumorphicLighting.appDark.surface
+          : NeumorphicLighting.appLight.surface,
       body: SafeArea(
         child: Column(
           children: [
@@ -72,81 +75,97 @@ class _AttendanceScreenState extends State<AttendanceScreen> {
                 right: AppSpacing.lg,
                 bottom: AppSpacing.sm,
               ),
-              child: Center(
-                child: Text(
-                  'Attendance',
-                  style: AppTextStyles.headline.copyWith(
-                    color: AppColors.textPrimary,
-                    fontSize: 20,
+              child: Row(
+                children: [
+                  const SizedBox(width: 44),
+                  Expanded(
+                    child: Center(
+                      child: Text(
+                        'Attendance',
+                        style: AppTextStyles.headline.copyWith(
+                          color: AppColors.textPrimary,
+                          fontSize: 20,
+                        ),
+                      ),
+                    ),
                   ),
-                ),
+                  InkWell(
+                    onTap: () => Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => const AttendanceRectificationScreen(),
+                      ),
+                    ),
+                    borderRadius: BorderRadius.circular(22),
+                    child: const SizedBox(
+                      width: 44,
+                      height: 44,
+                      child: Icon(Icons.edit_calendar_rounded,
+                          color: AppColors.brandOrangeGlow, size: 22),
+                    ),
+                  ),
+                ],
               ),
             ),
-
-            // ── Content ──
-            Expanded(
-              child: _buildContent(),
-            ),
+            Expanded(child: _buildContent(isDark)),
           ],
         ),
+      ),
       ),
     );
   }
 
-  Widget _buildContent() {
-    if (_isLoading) {
-      return const _AttendanceSkeleton();
-    }
+  Widget _buildContent(bool isDark) {
+    if (_isLoading) return const _AttendanceSkeleton();
 
     if (_error != null) {
       return Center(
         child: ErrorRetryWidget(
-          message: _error!,
+          message: ErrorRetryWidget.friendlyMessage(_error!),
           onRetry: _fetchData,
         ),
       );
     }
 
-    if (_attendanceData == null || _attendanceData!.isEmpty) {
-      return Center(
-        child: Text(
-          'No attendance data available yet.',
-          style: AppTextStyles.body.copyWith(
-            color: AppColors.textSecondary,
-          ),
+    final courses = _courses ?? const <AttendanceCourse>[];
+    if (courses.isEmpty) {
+      return RefreshIndicator(
+        onRefresh: () => _fetchData(forceRefresh: true),
+        child: ListView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          children: [
+            const SizedBox(height: 120),
+            Center(
+              child: Text(
+                'No attendance data available yet.',
+                style: AppTextStyles.body.copyWith(color: AppColors.textSecondary),
+              ),
+            ),
+          ],
         ),
       );
     }
 
-    // Attempt to calculate overall attendance
-    double totalPercent = 0.0;
-    int subjectsCount = 0;
-    for (var item in _attendanceData!) {
-       final percentStr = item['Total_Perc']?.toString() ?? '0';
-       final percentVal = double.tryParse(percentStr.replaceAll(RegExp(r'[^0-9.]'), '')) ?? 0.0;
-       if (percentVal > 0) {
-         totalPercent += percentVal;
-         subjectsCount++;
-       }
-    }
-    // UMS sometimes returns Aggregate inside the first item as 'Total'
-    double avgPercent = subjectsCount > 0 ? (totalPercent / subjectsCount) : 0.0;
-    if (_attendanceData!.isNotEmpty && _attendanceData![0]['Total'] != null) {
-      final tStr = _attendanceData![0]['Total'].toString();
-      avgPercent = double.tryParse(tStr.replaceAll(RegExp(r'[^0-9.]'), '')) ?? avgPercent;
+    // Overall: prefer the aggregate UMS returns in `Total`, else average of
+    // per-course percentages.
+    double avgPercent = 0.0;
+    final agg = courses.first.total;
+    if (agg != null) {
+      avgPercent = agg;
+    } else if (courses.isNotEmpty) {
+      final vals = courses.map((c) => c.totalPercent ?? 0).where((v) => v > 0).toList();
+      if (vals.isNotEmpty) avgPercent = vals.reduce((a, b) => a + b) / vals.length;
     }
 
     return RefreshIndicator(
-      onRefresh: _fetchData,
+      onRefresh: () => _fetchData(forceRefresh: true),
       child: CustomScrollView(
         clipBehavior: Clip.none,
-        physics: const AlwaysScrollableScrollPhysics(),
+        physics: const AlwaysScrollableScrollPhysics(parent: BouncingScrollPhysics()),
         slivers: [
           SliverPadding(
             padding: const EdgeInsets.symmetric(horizontal: AppSpacing.lg),
-            sliver: SliverToBoxAdapter(
-              child: _buildOverallCard(avgPercent),
-            ),
+            sliver: SliverToBoxAdapter(child: _buildOverallCard(avgPercent, isDark)),
           ),
           SliverPadding(
             padding: const EdgeInsets.only(
@@ -154,19 +173,14 @@ class _AttendanceScreenState extends State<AttendanceScreen> {
               right: AppSpacing.lg,
               bottom: AppSpacing.dockBuffer + AppSpacing.xl,
             ),
-            sliver: SliverGrid(
-              gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                crossAxisCount: 2,
-                crossAxisSpacing: AppSpacing.md,
-                mainAxisSpacing: AppSpacing.md,
-                childAspectRatio: 1.0,
-              ),
-              delegate: SliverChildBuilderDelegate(
-                (context, index) {
-                  final item = _attendanceData![index];
-                  return _buildSubjectCard(item, index + 1);
-                },
-                childCount: _attendanceData!.length,
+            sliver: SliverList.builder(
+              itemCount: courses.length,
+              itemBuilder: (context, index) => Padding(
+                padding: const EdgeInsets.only(bottom: AppSpacing.md),
+                child: AnimatedListItem(
+                  index: index,
+                  child: _CourseCard(course: courses[index], isDark: isDark),
+                ),
               ),
             ),
           ),
@@ -175,192 +189,197 @@ class _AttendanceScreenState extends State<AttendanceScreen> {
     );
   }
 
-  Widget _buildOverallCard(double avgPercent) {
+  Widget _buildOverallCard(double avgPercent, bool isDark) {
     return AnimatedListItem(
       index: 0,
-      child: Container(
-        margin: const EdgeInsets.only(bottom: AppSpacing.xl),
-        padding: const EdgeInsets.all(AppSpacing.lg),
-        decoration: BoxDecoration(
-          color: AppColors.bgDashboard,
-          borderRadius: BorderRadius.circular(AppRadius.lg),
-          boxShadow: [
-            BoxShadow(
-              color: Colors.black.withOpacity(0.20),
-              blurRadius: 32,
-              offset: const Offset(12, 12),
-            ),
-            const BoxShadow(
-              color: Colors.white,
-              blurRadius: 32,
-              offset: Offset(-12, -12),
-            ),
-          ],
+      child: Padding(
+        padding: const EdgeInsets.only(bottom: AppSpacing.xl),
+        child: NeumorphicSurface(
+          padding: const EdgeInsets.all(AppSpacing.lg),
+          lighting: isDark ? NeumorphicLighting.appDark : NeumorphicLighting.appLight,
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('Overall Attendance', style: AppTextStyles.headline.copyWith(fontSize: 18)),
+                  const SizedBox(height: 8),
+                  Text('Keep it above 75%!', style: AppTextStyles.footnote),
+                ],
+              ),
+              _PercentRing(percent: avgPercent, size: 80, strokeWidth: 8),
+            ],
+          ),
         ),
-        child: Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+      ),
+    );
+  }
+}
+
+class _CourseCard extends StatelessWidget {
+  final AttendanceCourse course;
+  final bool isDark;
+
+  const _CourseCard({required this.course, required this.isDark});
+
+  @override
+  Widget build(BuildContext context) {
+    final c = course;
+    final meta = <(String, String)>[
+      if (c.courseName.isNotEmpty) ('Course', c.courseName),
+      if (c.courseType.isNotEmpty) ('Type', c.courseType),
+      if (c.group.isNotEmpty) ('Group', c.group),
+      if (c.section.isNotEmpty) ('Section', c.section),
+      if (c.room.isNotEmpty) ('Room', c.room),
+      if (c.rollNumber.isNotEmpty) ('Roll No', c.rollNumber),
+      if (c.batchYear.isNotEmpty) ('Batch', c.batchYear),
+      if (c.lastDate.isNotEmpty) ('Last Date', c.lastDate),
+      if (c.dutyLeave.isNotEmpty) ('Duty Leave', c.dutyLeave),
+      if (c.name.isNotEmpty && c.name != c.faculty) ('Name', c.name),
+    ];
+
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: () => Navigator.push(
+        context,
+        MaterialPageRoute(builder: (_) => AttendanceDetailScreen(course: c)),
+      ),
+      child: NeumorphicSurface(
+        padding: const EdgeInsets.all(AppSpacing.md),
+        lighting: isDark ? NeumorphicLighting.appDark : NeumorphicLighting.appLight,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
               children: [
-                Text(
-                  'Overall Attendance',
-                  style: AppTextStyles.headline.copyWith(
-                    fontSize: 18,
+                _PercentRing(
+                  percent: c.totalPercent ?? 0,
+                  size: 56,
+                  strokeWidth: 5,
+                  isDark: isDark,
+                ),
+                const SizedBox(width: AppSpacing.md),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        c.courseCode,
+                        style: AppTextStyles.body.copyWith(fontWeight: FontWeight.bold, fontSize: 15),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        c.faculty,
+                        style: AppTextStyles.caption.copyWith(
+                          color: AppColors.textSecondary.withOpacity(0.7),
+                          fontSize: 10,
+                          fontWeight: FontWeight.w500,
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      const SizedBox(height: 6),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                        decoration: BoxDecoration(
+                          color: AppColors.primaryBlue.withValues(alpha: 0.1),
+                          borderRadius: BorderRadius.circular(AppRadius.sm),
+                        ),
+                        child: Text(
+                          'Attended ${c.attendedLabel}',
+                          style: AppTextStyles.caption.copyWith(
+                            fontWeight: FontWeight.bold,
+                            color: AppColors.primaryBlue,
+                            fontSize: 10,
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
                 ),
-                const SizedBox(height: 8),
-                Text(
-                  'Keep it above 75%!',
-                  style: AppTextStyles.footnote,
-                ),
+                const Icon(Icons.chevron_right_rounded, color: AppColors.textTertiary),
               ],
             ),
-            _buildCircularPercentage(avgPercent, size: 80, strokeWidth: 8),
+            if (meta.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 12,
+                runSpacing: 4,
+                children: [
+                  for (final m in meta)
+                    Text(
+                      '${m.$1}: ${m.$2}',
+                      style: AppTextStyles.caption.copyWith(fontSize: 10),
+                    ),
+                ],
+              ),
+            ],
           ],
         ),
       ),
     );
   }
+}
 
-  Widget _buildSubjectCard(dynamic item, int index) {
-    final title = item['CourseCode'] ?? 'Unknown Subject';
-    final faculty = item['Faculty'] ?? 'Unknown Faculty';
-    final attended = item['Total_Attd']?.toString() ?? '0';
-    final delivered = item['Total_Delv']?.toString() ?? '0';
-    final rollNo = item['RollNumber']?.toString() ?? '';
+class _PercentRing extends StatelessWidget {
+  final double percent;
+  final double size;
+  final double strokeWidth;
+  final bool isDark;
 
-    return AnimatedListItem(
-      index: index,
-      child: Container(
-        padding: const EdgeInsets.all(AppSpacing.md),
-        decoration: BoxDecoration(
-          color: AppColors.bgDashboard,
-          borderRadius: BorderRadius.circular(AppRadius.md),
-          boxShadow: [
-            BoxShadow(
-              color: Colors.black.withOpacity(0.16),
-              blurRadius: 20,
-              offset: const Offset(10, 10),
-            ),
-            const BoxShadow(
-              color: Colors.white,
-              blurRadius: 20,
-              offset: Offset(-10, -10),
-            ),
-          ],
-        ),
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          crossAxisAlignment: CrossAxisAlignment.center,
-          children: [
-            _buildCircularPercentage(double.tryParse(item['Total_Perc']?.toString().replaceAll(RegExp(r'[^0-9.]'), '') ?? '0') ?? 0.0, size: 54, strokeWidth: 5),
-            const SizedBox(height: AppSpacing.sm),
-            Text(
-              title,
-              style: AppTextStyles.body.copyWith(
-                fontWeight: FontWeight.bold,
-                fontSize: 14,
-              ),
-              textAlign: TextAlign.center,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-            ),
-            const SizedBox(height: 4),
-             Text(
-              faculty,
-              style: AppTextStyles.caption.copyWith(
-                color: AppColors.textSecondary.withOpacity(0.7),
-                fontSize: 9,
-                fontWeight: FontWeight.w500,
-              ),
-              textAlign: TextAlign.center,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-            ),
-            if (rollNo.isNotEmpty)
-              Padding(
-                padding: const EdgeInsets.only(top: 2),
-                child: Text(
-                  'Roll: $rollNo',
-                  style: AppTextStyles.caption.copyWith(
-                    color: AppColors.textSecondary,
-                    fontSize: 9,
-                  ),
-                  textAlign: TextAlign.center,
-                ),
-              ),
-            const SizedBox(height: 6),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-              decoration: BoxDecoration(
-                color: AppColors.primaryBlue.withOpacity(0.1),
-                borderRadius: BorderRadius.circular(AppRadius.sm),
-              ),
-              child: Text(
-                '$attended / $delivered',
-                style: AppTextStyles.caption.copyWith(
-                  fontWeight: FontWeight.bold,
-                  color: AppColors.primaryBlue,
-                  fontSize: 10,
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
+  const _PercentRing({
+    required this.percent,
+    required this.size,
+    required this.strokeWidth,
+    this.isDark = false,
+  });
 
-  Widget _buildCircularPercentage(double percent, {required double size, required double strokeWidth}) {
+  @override
+  Widget build(BuildContext context) {
+    final dark = isDark || Theme.of(context).brightness == Brightness.dark;
     Color progressColor = AppColors.primaryBlue;
     if (percent >= 80) {
       progressColor = Colors.green.shade600;
     } else if (percent >= 75) {
-      progressColor = Colors.orange.shade400; // Yellowish-orange for 75-79
+      progressColor = Colors.orange.shade400;
     } else {
       progressColor = Colors.red.shade500;
     }
 
-    return Container(
+    final lighting = (dark ? NeumorphicLighting.appDark : NeumorphicLighting.appLight)
+        .copyWith(radius: 999);
+
+    return SizedBox(
       width: size,
       height: size,
-      decoration: BoxDecoration(
-        color: AppColors.bgDashboard,
-        shape: BoxShape.circle,
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withOpacity(0.18),
-            blurRadius: 12,
-            offset: const Offset(6, 6),
-          ),
-          const BoxShadow(
-            color: Colors.white,
-            blurRadius: 12,
-            offset: Offset(-6, -6),
-          ),
-        ],
-      ),
-      child: Stack(
-        fit: StackFit.expand,
-        children: [
-          CircularProgressIndicator(
-            value: percent / 100,
-            strokeWidth: strokeWidth,
-            backgroundColor: Colors.transparent, // Clean neumorphic look
-            valueColor: AlwaysStoppedAnimation<Color>(progressColor),
-            strokeCap: StrokeCap.round,
-          ),
-          Center(
-            child: Text(
-              '${percent.toInt()}%',
-              style: AppTextStyles.caption.copyWith(
-                fontWeight: FontWeight.bold,
-                fontSize: size * 0.28,
+      child: NeumorphicSurface(
+        lighting: lighting,
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            CircularProgressIndicator(
+              value: (percent / 100).clamp(0.0, 1.0),
+              strokeWidth: strokeWidth,
+              backgroundColor: Colors.transparent,
+              valueColor: AlwaysStoppedAnimation<Color>(progressColor),
+              strokeCap: StrokeCap.round,
+            ),
+            Center(
+              child: Text(
+                '${percent.toInt()}%',
+                style: AppTextStyles.caption.copyWith(
+                  fontWeight: FontWeight.bold,
+                  fontSize: size * 0.28,
+                  color: dark ? Colors.white : AppColors.textPrimary,
+                ),
               ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -377,26 +396,13 @@ class _AttendanceSkeleton extends StatelessWidget {
       child: Column(
         children: [
           const SizedBox(height: AppSpacing.sm),
-          // Overall Card Skeleton
           ShimmerLoading.card(height: 120),
           const SizedBox(height: AppSpacing.xl),
-          // Grid Skeleton
-          GridView.builder(
-            shrinkWrap: true,
-            physics: const NeverScrollableScrollPhysics(),
-            gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-              crossAxisCount: 2,
-              crossAxisSpacing: AppSpacing.md,
-              mainAxisSpacing: AppSpacing.md,
-              childAspectRatio: 1.0,
+          for (var i = 0; i < 5; i++)
+            const Padding(
+              padding: EdgeInsets.only(bottom: 12),
+              child: ShimmerLoading(width: double.infinity, height: 96, borderRadius: AppRadius.lg),
             ),
-            itemCount: 6,
-            itemBuilder: (_, __) => const ShimmerLoading(
-              width: double.infinity,
-              height: double.infinity,
-              borderRadius: AppRadius.md,
-            ),
-          ),
         ],
       ),
     );

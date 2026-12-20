@@ -4,6 +4,7 @@ import '../services/auth_service.dart';
 import '../services/quick_access_service.dart';
 import '../core/theme/design_tokens.dart';
 import '../core/theme/app_text_styles.dart';
+import '../utils/menu_router.dart';
 
 class QuickAccessSettingsScreen extends StatefulWidget {
   const QuickAccessSettingsScreen({super.key});
@@ -56,7 +57,7 @@ class _QuickAccessSettingsScreenState extends State<QuickAccessSettingsScreen> {
   }
 
   Future<void> _loadData() async {
-    final menus = await _authService.getMenus();
+    final menus = MenuRouter.catalog(await _authService.getMenus());
     await _quickAccessService.init();
     
     if (mounted) {
@@ -91,6 +92,17 @@ class _QuickAccessSettingsScreenState extends State<QuickAccessSettingsScreen> {
     _quickAccessService.saveItems(_selectedTitles);
   }
 
+  Future<void> _resetToDefault() async {
+    await _quickAccessService.resetToDefault();
+    if (!mounted) return;
+    setState(() {
+      _selectedTitles = List<String>.from(_quickAccessService.selectedItemsNotifier.value);
+    });
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Quick Access reset to default'), behavior: SnackBarBehavior.floating),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     // 1. Filter
@@ -120,8 +132,23 @@ class _QuickAccessSettingsScreenState extends State<QuickAccessSettingsScreen> {
           icon: const Icon(Icons.arrow_back_ios_new_rounded, color: AppColors.textPrimary, size: 20),
           onPressed: () => Navigator.pop(context),
         ),
-        title: Text('Edit Quick Access', style: AppTextStyles.title3),
+        title: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text('Edit Quick Access', style: AppTextStyles.title3),
+            Text(
+              '${_selectedTitles.length} / 8 pinned',
+              style: AppTextStyles.caption,
+            ),
+          ],
+        ),
         centerTitle: true,
+        actions: [
+          TextButton(
+            onPressed: _loading ? null : _resetToDefault,
+            child: const Text('Reset'),
+          ),
+        ],
       ),
       body: _loading
           ? const Center(child: CircularProgressIndicator(color: AppColors.primaryBlue))
@@ -169,7 +196,7 @@ class _QuickAccessSettingsScreenState extends State<QuickAccessSettingsScreen> {
                       final item = filtered[index];
                       final title = item['MenuText'] as String;
                       final isSelected = _selectedTitles.contains(title);
-                      final icon = _menuIcons[title] ?? Icons.grid_view_rounded;
+                      final icon = MenuRouter.iconFor(title);
 
                       return Padding(
                         padding: const EdgeInsets.only(bottom: AppSpacing.lg),

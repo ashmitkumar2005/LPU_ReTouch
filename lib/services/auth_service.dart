@@ -1,8 +1,10 @@
 import 'dart:convert';
 import 'package:dio/dio.dart';
+import 'package:uuid/uuid.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'lpu_crypto.dart';
 import 'cache_service.dart';
+import 'student_service.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/scheduler.dart';
 
@@ -24,18 +26,58 @@ class AuthService {
   }
 
   final Dio _dio = Dio();
+
+  /// Shared Dio carrying the session-expiry interceptor. Used by [ApiClient]
+  /// so every service goes through the same auth/relogin pipeline.
+  Dio get rawDio => _dio;
+
+  /// Interceptor-free client. Used for the session probe so that a rejected
+  /// probe can be handled explicitly instead of wiping the stored session.
+  final Dio _probeDio = Dio();
   final FlutterSecureStorage _storage = const FlutterSecureStorage();
   final CacheService _cache = CacheService();
 
   // ── Session Invalidation Handling ──────────────────────────────────────────
 
+  bool _reloginInFlight = false;
+  DateTime? _lastReloginAt;
+  static const Duration _reloginCooldown = Duration(seconds: 15);
+
+  /// Incremented after a silent re-login so screens can reload their data.
+  static final ValueNotifier<int> sessionRefreshes = ValueNotifier<int>(0);
+
+  static const String _browserUserAgent =
+      'Mozilla/5.0 (Linux; Android 17; POCO M4 Pro) AppleWebKit/537.36 '
+      '(KHTML, like Gecko) Chrome/140.0.0.0 Mobile Safari/537.36';
+
   void _setupInterceptors() {
     _dio.interceptors.add(InterceptorsWrapper(
+      onRequest: (options, handler) {
+        // mobileapi needs a browser UA; ums.lpu.in (PVR/.svc) rejects it.
+        if (options.uri.host.contains('mobileapi')) {
+          options.headers.putIfAbsent('User-Agent', () => _browserUserAgent);
+        }
+        handler.next(options);
+      },
       onResponse: (response, handler) async {
+        // Never react to responses produced by our own re-login request.
+        if (_reloginInFlight) return handler.next(response);
+
         if (_isSessionExpired(response.data)) {
-          print(
-              '[AUTH_SERVICE] !!! SESSION EXPIRED DETECTED in response body !!!');
-          print('[AUTH_SERVICE] Body was: ${response.data}');
+          print('[AUTH_SERVICE] UMS rejected the session. Body: ${response.data}');
+
+          if (await _silentRelogin()) {
+            sessionRefreshes.value++;
+            return handler.reject(
+              DioException(
+                requestOptions: response.requestOptions,
+                response: response,
+                type: DioExceptionType.badResponse,
+                error: 'Session refreshed',
+              ),
+            );
+          }
+
           await forceLogout();
           return handler.reject(
             DioException(
@@ -49,13 +91,61 @@ class AuthService {
         return handler.next(response);
       },
       onError: (DioException e, handler) async {
+        if (_reloginInFlight) return handler.next(e);
+
         if (e.response?.statusCode == 401) {
-          print('[AUTH_SERVICE] !!! SESSION EXPIRED DETECTED (401) !!!');
+          if (await _silentRelogin()) {
+            sessionRefreshes.value++;
+            return handler.next(e);
+          }
+          print('[AUTH_SERVICE] 401 with no silent re-login available — '
+              'signing out.');
           await forceLogout();
         }
         return handler.next(e);
       },
     ));
+  }
+
+  /// Signs back in using the credentials kept in secure storage.
+  ///
+  /// LPU keeps effectively ONE live session per student, so signing in on a
+  /// second device invalidates the first device's token. This lets the affected
+  /// device take a fresh token back automatically instead of ejecting the user
+  /// to the login screen. Returns true when a new token was obtained.
+  /// Never throws; refuses to run when the user has genuinely signed out
+  /// (logout clears the stored password).
+  Future<bool> _silentRelogin() async {
+    if (_reloginInFlight) return false;
+
+    final last = _lastReloginAt;
+    if (last != null && DateTime.now().difference(last) < _reloginCooldown) {
+      print('[AUTH_SERVICE] Silent re-login skipped (cooldown).');
+      return false;
+    }
+
+    final userId = await _storage.read(key: 'lpu_userId');
+    final password = await _storage.read(key: 'lpu_password');
+    if (userId == null || password == null) {
+      print('[AUTH_SERVICE] Silent re-login unavailable (no credentials).');
+      return false;
+    }
+
+    _reloginInFlight = true;
+    _lastReloginAt = DateTime.now();
+    try {
+      print('[AUTH_SERVICE] Silent re-login as $userId ...');
+      final result = await login(userId, password);
+      final ok = result['success'] == true;
+      print('[AUTH_SERVICE] Silent re-login ${ok ? 'succeeded' : 'failed'}');
+      if (!ok) print('[AUTH_SERVICE] Reason: ${result['error']}');
+      return ok;
+    } catch (e) {
+      print('[AUTH_SERVICE] Silent re-login error: $e');
+      return false;
+    } finally {
+      _reloginInFlight = false;
+    }
   }
 
   bool _isSessionExpired(dynamic data) {
@@ -64,13 +154,28 @@ class AuthService {
     // LPU UMS often returns errors as: [{"Error": "Session Expired"}] or {"Error": "..."}
     // We explicitly check the content of fields named 'Error', 'Message', or 'msg'.
 
+    // Precise phrases only. The previous list matched a bare 'unauthorized'
+    // substring, so any endpoint answering e.g. "You are not authorized to
+    // view this module" wiped the whole session.
+    const sessionSignals = [
+      'session expired',
+      'session has expired',
+      'session is expired',
+      'your session has expired',
+      'invalid token',
+      'token expired',
+      'token is invalid',
+      'please login again',
+      'please log in again',
+      'already logged in',
+      'logged in from another device',
+      'logged in on another device',
+    ];
+
     bool checkValue(dynamic val) {
       if (val == null) return false;
       final s = val.toString().toLowerCase();
-      return s.contains('session expired') ||
-          s.contains('invalid token') ||
-          s.contains('unauthorized') ||
-          s.contains('your session has expired');
+      return sessionSignals.any(s.contains);
     }
 
     if (data is Map) {
@@ -114,8 +219,43 @@ class AuthService {
 
   // ── Login ─────────────────────────────────────────────────────────────────
 
+  // ── Device Identity ────────────────────────────────────────────────────────
+  //
+  // The UMS binds a session to the DeviceId sent to PVR at login, and every
+  // later request must present that same value as .../$userId/$token/$deviceId.
+  //
+  // Two defects used to break multi-device use:
+  //   1. login built the id as 'flutter-${DateTime.now().millisecondsSinceEpoch}',
+  //      so the app announced a brand-new device on EVERY login.
+  //   2. every other call fell back to the literal 'flutter-123', so any two
+  //      devices reaching that path presented an identical device identity.
+  //
+  // The id is now generated once per install and persisted, so one device ==
+  // one stable identity. (uuid and device_info_plus were already declared in
+  // pubspec for exactly this purpose but had never been wired up.)
+
+  static const String _deviceIdKey = 'lpu_deviceId';
+  String? _deviceIdCache;
+
+  Future<String> getDeviceId() async {
+    if (_deviceIdCache != null) return _deviceIdCache!;
+
+    final stored = await _storage.read(key: _deviceIdKey);
+    if (stored != null && stored.trim().isNotEmpty) {
+      _deviceIdCache = stored;
+      print('[DEVICE_ID] Reusing stored device id.');
+      return stored;
+    }
+
+    final generated = 'flutter-${const Uuid().v4()}';
+    await _storage.write(key: _deviceIdKey, value: generated);
+    _deviceIdCache = generated;
+    print('[DEVICE_ID] Generated new stable device id.');
+    return generated;
+  }
+
   Future<Map<String, dynamic>> login(String userId, String password) async {
-    final deviceId = 'flutter-${DateTime.now().millisecondsSinceEpoch}';
+    final deviceId = await getDeviceId();
     final loginData = {
       'UserId': userId,
       'password': password,
@@ -138,12 +278,15 @@ class AuthService {
         final List<dynamic> parsed = jsonDecode(pvrResult);
         print('[AUTH_SERVICE] PVRResult parsed. Item count: ${parsed.length}');
 
-        final tokenItem = parsed.firstWhere(
-          (e) =>
+        Map<String, dynamic>? tokenItem;
+        for (final e in parsed) {
+          if (e is Map &&
               e['AccessToken'] != null &&
-              e['AccessToken'].toString().isNotEmpty,
-          orElse: () => null,
-        );
+              e['AccessToken'].toString().isNotEmpty) {
+            tokenItem = Map<String, dynamic>.from(e);
+            break;
+          }
+        }
 
         if (tokenItem == null) {
           print('[AUTH_SERVICE] AccessToken NOT FOUND in parsed PVRResult.');
@@ -232,7 +375,7 @@ class AuthService {
 
     final token = await _storage.read(key: 'lpu_token');
     final userId = await _storage.read(key: 'lpu_userId');
-    final deviceId = await _storage.read(key: 'lpu_deviceId') ?? 'flutter-123';
+    final deviceId = await getDeviceId();
 
     if (token == null || userId == null) {
       print('[PROFILE] Missing credentials. Aborting fetch.');
@@ -299,148 +442,67 @@ class AuthService {
   // ── Fetch Timetable ───────────────────────────────────────────────────────
 
   Future<List<dynamic>?> fetchTimetable() async {
-    final token = await _storage.read(key: 'lpu_token');
-    final userId = await _storage.read(key: 'lpu_userId');
-    final deviceId = await _storage.read(key: 'lpu_deviceId') ?? 'flutter-123';
-
-    if (token == null || userId == null) {
-      print('[TIMETABLE] Missing credentials. Aborting fetch.');
+    try {
+      return await StudentService().fetchTimetableRows();
+    } catch (e) {
+      print('[TIMETABLE] Fetch failed: $e');
       return null;
     }
+  }
 
-    print('[TIMETABLE] Fetching from UMS API...');
-    final url =
-        'https://ums.lpu.in/umswebservice/umswebservice.svc/StudentTimeTableForService/$userId/$token/$deviceId';
-    final resp = await _dio.get(url);
-    if (resp.statusCode == 200 && resp.data != null) {
-      if (resp.data is List) {
-        return resp.data as List<dynamic>;
-      }
+  /// Makeup / adjustment classes for the student.
+  ///
+  /// NOTE the path order for this endpoint is token/deviceId/userId — unlike
+  /// most student endpoints (userId/token/deviceId). See
+  /// docs/OFFICIAL_API_INVENTORY.md, "Path parameter order" and
+  /// "Makeup / adjustment endpoints — resolved".
+  Future<List<dynamic>?> fetchMakeupAdjustments() async {
+    try {
+      final list = await StudentService().fetchMakeups();
+      return list.map((m) => m.raw).toList();
+    } catch (e) {
+      print('[MAKEUP] Fetch failed: $e');
+      return null;
     }
-    return null;
   }
 
   // ── Fetch Announcements ───────────────────────────────────────────────────
 
   // ── Fetch Announcements ───────────────────────────────────────────────────
 
-  Future<List<dynamic>?> fetchAnnouncements() async {
-    final token = await _storage.read(key: 'lpu_token');
-    final userId = await _storage.read(key: 'lpu_userId');
-    final deviceId = await _storage.read(key: 'lpu_deviceId') ?? 'flutter-123';
-
-    if (token == null || userId == null) return null;
-
+  Future<List<dynamic>?> fetchAnnouncements({bool forceRefresh = false}) async {
     try {
-      print(
-          '[ANNOUNCEMENTS] Fetching from UMS API: GetAnnouncementsForServiceNew');
-      // Exact endpoint extracted from original app: GetAnnouncementsForServiceNew/{userId}/{token}/{deviceId}/S
-      final url =
-          'https://ums.lpu.in/umswebservice/umswebservice.svc/GetAnnouncementsForServiceNew/$userId/$token/$deviceId/S';
-      final resp = await _dio.get(url);
-
-      if (resp.statusCode == 200 && resp.data != null) {
-        if (resp.data is List &&
-            resp.data.isNotEmpty &&
-            !(resp.data.first is Map && resp.data.first.containsKey('Error'))) {
-          print('[ANNOUNCEMENTS] Fetch Success: ${resp.data.length} items');
-          print('[ANNOUNCEMENTS] Sample item keys: ${resp.data.first.keys}');
-          print('[ANNOUNCEMENTS] Sample item: ${resp.data.first}');
-          return resp.data as List<dynamic>;
-        }
-      }
+      final list = await StudentService().fetchAnnouncements(forceRefresh: forceRefresh);
+      return list.map((a) => a.raw).toList();
     } catch (e) {
       print('[ANNOUNCEMENTS] Fetch Error: $e');
+      return null;
     }
-
-    return null; // Return null on failure instead of mock data now that we have the real API
   }
 
   // ── Fetch My Messages ─────────────────────────────────────────────────────
 
-  Future<List<dynamic>?> fetchMyMessages() async {
-    const cacheKey = 'my_messages';
-    // 1. Serve from Hive if fresh
-    final cached = await _cache.get(cacheKey);
-    if (cached != null) {
-      return List<dynamic>.from(cached);
-    }
-
-    final token = await _storage.read(key: 'lpu_token');
-    final userId = await _storage.read(key: 'lpu_userId');
-    final deviceId = await _storage.read(key: 'lpu_deviceId') ?? 'flutter-123';
-    final userType = await _storage.read(key: 'lpu_userType'); // Optional: 'Student' or 'Employee'
-
-    if (token == null || userId == null) return null;
-
+  Future<List<dynamic>?> fetchMyMessages({bool forceRefresh = false}) async {
     try {
-      final endpoint = userType == 'Employee'
-          ? 'EmployeeMyMessagesForService'
-          : 'StudentMyMessagesForService';
-
-      final url =
-          'https://ums.lpu.in/umswebservice/umswebservice.svc/$endpoint/$userId/$token/$deviceId';
-      final resp = await _dio.get(url);
-
-      if (resp.statusCode == 200 && resp.data != null) {
-        final parsedData =
-            resp.data is String ? jsonDecode(resp.data) : resp.data;
-
-        if (parsedData is List && parsedData.isNotEmpty) {
-          final firstItem = parsedData.first as Map<String, dynamic>;
-          // The API sometimes returns an object with a real Error message,
-          // but valid messages also contain 'Error': ''
-          final hasError = firstItem.containsKey('Error') && 
-                           firstItem['Error'] != null && 
-                           firstItem['Error'].toString().trim().isNotEmpty;
-
-          if (!hasError) {
-            // 2. Write to Hive
-            await _cache.set(cacheKey, parsedData, ttl: CacheService.announcementsTTL);
-            return List<dynamic>.from(parsedData);
-          }
-        }
-      }
+      final list = await StudentService().fetchMessages(forceRefresh: forceRefresh);
+      return list.map((m) => m.raw).toList();
     } catch (e) {
-      print('API Error: $e');
-
-      // 3. On network error, try stale cache
-      final stale = await _cache.getStale(cacheKey);
-      if (stale != null) {
-        return List<dynamic>.from(stale as List);
-      }
+      print('[MY_MESSAGES] Fetch Error: $e');
+      return null;
     }
-    return null;
   }
 
   // ── Fetch Announcement Details ──────────────────────────────────────────────
 
   Future<Map<String, dynamic>?> fetchAnnouncementDetails(
       String aId, String tbl) async {
-    final bearerToken = await fetchBearerToken();
-    if (bearerToken == null) return null;
-
     try {
-      print('[ANNOUNCEMENTS] Fetching details for AId: $aId, tbl: $tbl');
-      // Mobile API endpoint for details: Announcement/GetAnnouncementDetails?AId={c}&tbl={m}
-      final url =
-          'https://mobileapi.lpu.in/api/Announcement/GetAnnouncementDetails?AId=$aId&tbl=$tbl';
-      final resp = await _dio.get(
-        url,
-        options: Options(
-          headers: {
-            'Authorization': 'Bearer $bearerToken',
-          },
-        ),
-      );
-
-      if (resp.statusCode == 200 && resp.data != null) {
-        return resp.data as Map<String, dynamic>;
-      }
+      final details = await StudentService().fetchAnnouncementDetails(aId, tbl);
+      return details?.raw;
     } catch (e) {
       print('[ANNOUNCEMENTS] Fetch Details Error: $e');
+      return null;
     }
-    return null;
   }
 
   // ── Bearer Token (JWT for mobileapi) ──────────────────────────────────────
@@ -544,31 +606,63 @@ class AuthService {
     return token != null && token.isNotEmpty;
   }
 
-  /// Proactively verifies if the current session is still valid by making
-  /// a lightweight API call that would trigger the SessionInterceptor on failure.
+  /// Probes the stored session against the UMS.
+  ///
+  /// LPU keeps effectively ONE live session per student, so signing in on a
+  /// second device invalidates this device's token. Rather than ejecting the
+  /// user to the login screen, a rejected session is silently re-established
+  /// with the credentials already in secure storage — which is what makes
+  /// using the app on two devices at once possible.
+  ///
+  /// Uses [_probeDio] (no session interceptor) so a rejection is handled here
+  /// rather than wiping storage behind our back.
   Future<bool> validateSession() async {
     final token = await _storage.read(key: 'lpu_token');
-    if (token == null || token.isEmpty) return false;
 
-    try {
-      // Fetching profile is a good lightweight check that requires authentication.
-      // We force a network call by not returning early from cache if we want to confirm with backend.
-      // However, fetchProfile itself has cache logic. Let's use a direct minimal call.
-      final userId = await _storage.read(key: 'lpu_userId');
-      final deviceId =
-          await _storage.read(key: 'lpu_deviceId') ?? 'flutter-123';
-
-      final url =
-          'https://ums.lpu.in/umswebservice/umswebservice.svc/StudentBasicInfoForService/$userId/$token/$deviceId/null/null';
-      final resp = await _dio.get(url);
-
-      // If we got here, it means the interceptor didn't reject the request.
-      // But we should also check the body for errors.
-      return !_isSessionExpired(resp.data);
-    } catch (e) {
-      print('[AUTH_SERVICE] Session validation failed: $e');
-      return false;
+    if (token == null || token.isEmpty) {
+      // There is no stored session, but that does NOT necessarily mean the user
+      // signed out. Both of these land here:
+      //   * the UMS evicted this device because the account signed in
+      //     somewhere else, and the interceptor already wiped the token
+      //   * secure storage was reset (key/cipher migration)
+      // If we still hold credentials, sign back in silently instead of showing
+      // the login screen. A real logout clears the password, so this stays off
+      // for anyone who genuinely signed out.
+      print('[AUTH_SERVICE] No stored token — attempting silent sign-in.');
+      return _silentRelogin();
     }
+
+    final userId = await _storage.read(key: 'lpu_userId');
+    final deviceId = await getDeviceId();
+
+    // A 401 is thrown by Dio, so evaluate rejection in both paths.
+    bool rejected;
+    try {
+      final resp = await _probeDio.get(
+        'https://ums.lpu.in/umswebservice/umswebservice.svc/'
+        'StudentBasicInfoForService/$userId/$token/$deviceId/null/null',
+      );
+      rejected = _isSessionExpired(resp.data);
+    } catch (e) {
+      final isDio = e is DioException;
+      final status = isDio ? e.response?.statusCode : null;
+      final body = isDio ? e.response?.data : null;
+      rejected = status == 401 || _isSessionExpired(body);
+      if (!rejected) {
+        print('[AUTH_SERVICE] Session validation failed (network): $e');
+        return false;
+      }
+    }
+
+    if (!rejected) return true;
+
+    print('[AUTH_SERVICE] UMS rejected the stored session '
+        '(another device probably signed in).');
+    if (await _silentRelogin()) {
+      print('[AUTH_SERVICE] Session restored without disturbing the user.');
+      return true;
+    }
+    return false;
   }
 
   Future<Map<String, dynamic>?> getUser() async {

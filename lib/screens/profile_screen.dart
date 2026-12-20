@@ -24,15 +24,29 @@ class ProfileScreen extends StatefulWidget {
 class _ProfileScreenState extends State<ProfileScreen>
     with SingleTickerProviderStateMixin {
   late AnimationController _sheetCtrl;
+  late Map<String, dynamic> _user;
 
   @override
   void initState() {
     super.initState();
+    _user = widget.user;
     _sheetCtrl = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 400),
       reverseDuration: const Duration(milliseconds: 300),
     );
+  }
+
+  Future<void> _refresh() async {
+    try {
+      await AuthService().fetchProfile(forceRefresh: true);
+      final fresh = await AuthService().getUser();
+      if (fresh != null && mounted) {
+        setState(() => _user = fresh);
+      }
+    } catch (_) {
+      // Keep the currently displayed profile on failure.
+    }
   }
 
   @override
@@ -51,7 +65,7 @@ class _ProfileScreenState extends State<ProfileScreen>
 
   @override
   Widget build(BuildContext context) {
-    final user = widget.user;
+    final user = _user;
     final name =
         user['StudentName'] ?? user['ExtractedName'] ?? 'Student';
     final initials = name
@@ -70,7 +84,9 @@ class _ProfileScreenState extends State<ProfileScreen>
     final sessionRaw = (user['AdmissionSession'] ?? 'N/A').toString();
     final session = sessionRaw.split('-')[0];
 
-    return Scaffold(
+    return TabSwipeArea(
+      index: 3,
+      child: Scaffold(
       backgroundColor: AppColors.bgDashboard,
       appBar: AppBar(
         backgroundColor: Colors.transparent,
@@ -108,8 +124,10 @@ class _ProfileScreenState extends State<ProfileScreen>
           const SizedBox(width: AppSpacing.sm),
         ],
       ),
-      body: SingleChildScrollView(
-        physics: const BouncingScrollPhysics(),
+      body: RefreshIndicator(
+        onRefresh: _refresh,
+        child: SingleChildScrollView(
+        physics: const AlwaysScrollableScrollPhysics(parent: BouncingScrollPhysics()),
         padding: const EdgeInsets.symmetric(horizontal: AppSpacing.screenH),
         child: Column(
           children: [
@@ -331,9 +349,29 @@ class _ProfileScreenState extends State<ProfileScreen>
                 },
               ),
             ),
+            AnimatedListItem(
+              index: 8,
+              child: _AccountActionTile(
+                icon: Icons.data_object_rounded,
+                title: 'All Profile Fields',
+                subtitle: 'Every field returned by the profile API',
+                onTap: () {
+                  final fields = <String, String>{};
+                  _user.forEach((k, v) {
+                    if (v == null) return;
+                    final text = v is Map || v is List ? jsonEncode(v) : v.toString();
+                    if (text.trim().isEmpty) return;
+                    fields[k] = text;
+                  });
+                  _showDetailsModal(context, 'All Profile Fields', fields);
+                },
+              ),
+            ),
             const SizedBox(height: AppSpacing.dockBuffer),
           ],
         ),
+      ),
+      ),
       ),
     );
   }
@@ -355,7 +393,7 @@ class _ProfileScreenState extends State<ProfileScreen>
           color: Colors.white.withOpacity(0.95), // Fixed opacity, no blur
           borderRadius: const BorderRadius.vertical(top: Radius.circular(AppRadius.xxl)),
         ),
-        child: _DigitalIDModal(user: widget.user),
+        child: _DigitalIDModal(user: _user),
       ),
     );
   }

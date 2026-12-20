@@ -31,10 +31,10 @@ class _AnnouncementsScreenState extends State<AnnouncementsScreen> {
     _load();
   }
 
-  Future<void> _load() async {
+  Future<void> _load({bool forceRefresh = false}) async {
     try {
       if (mounted) setState(() { _loading = true; _error = null; });
-      final data = await _authService.fetchAnnouncements();
+      final data = await _authService.fetchAnnouncements(forceRefresh: forceRefresh);
       if (mounted) {
         setState(() {
           _allAnnouncements = data;
@@ -170,7 +170,7 @@ class _AnnouncementsScreenState extends State<AnnouncementsScreen> {
                       ),
                     )
                   : RefreshIndicator(
-                      onRefresh: _load,
+                      onRefresh: () => _load(forceRefresh: true),
                       color: AppColors.primaryBlue,
                       backgroundColor: AppColors.bgWhite,
                       child: ListView.builder(
@@ -208,6 +208,14 @@ class _AnnouncementsScreenState extends State<AnnouncementsScreen> {
                           final category = (item['Category'] ?? item['Type'] ?? 'General').toString();
                           final description = (item['Description'] ?? '').toString();
                           final catColor = _getCategoryColor(category);
+                          // Who posted it. The UMS announcement payload carries
+                          // this; it used to be read and discarded.
+                          final author = (item['UploadedBy'] ??
+                                  item['PostedBy'] ??
+                                  item['CreatedBy'] ??
+                                  '')
+                              .toString()
+                              .trim();
 
                           return AnimatedListItem(
                             index: index,
@@ -272,6 +280,33 @@ class _AnnouncementsScreenState extends State<AnnouncementsScreen> {
                                         ),
                                       ],
                                     ),
+                                    // Posted by — shown per announcement
+                                    if (author.isNotEmpty) ...[
+                                      const SizedBox(height: 6),
+                                      Row(
+                                        children: [
+                                          const Icon(
+                                            Icons.person_outline_rounded,
+                                            size: 12,
+                                            color: AppColors.textTertiary,
+                                          ),
+                                          const SizedBox(width: 4),
+                                          Expanded(
+                                            child: Text(
+                                              author,
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: const TextStyle(
+                                                fontFamily: 'SF Pro Text',
+                                                fontSize: 11,
+                                                fontWeight: FontWeight.w600,
+                                                color: AppColors.textTertiary,
+                                              ),
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ],
                                     const SizedBox(height: AppSpacing.sm),
                                     // Main Title
                                     Text(

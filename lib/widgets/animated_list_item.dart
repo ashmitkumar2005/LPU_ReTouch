@@ -26,7 +26,7 @@ class _AnimatedListItemState extends State<AnimatedListItem>
     with SingleTickerProviderStateMixin {
   late final AnimationController _ctrl;
   late final Animation<double> _opacity;
-  late final Animation<double> _translateY;
+  bool _done = false;
 
   @override
   void initState() {
@@ -36,13 +36,22 @@ class _AnimatedListItemState extends State<AnimatedListItem>
       duration: AppDurations.medium,
     );
 
-    final curved = CurvedAnimation(parent: _ctrl, curve: Curves.easeOutCubic);
-    _opacity = Tween<double>(begin: 0.0, end: 1.0).animate(curved);
-    _translateY = Tween<double>(begin: 20.0, end: 0.0).animate(curved);
+    _opacity = Tween<double>(begin: 0.0, end: 1.0).animate(
+      CurvedAnimation(parent: _ctrl, curve: Curves.easeOutCubic),
+    );
 
     // Staggered start: each item delays by (index * delay)
     Future.delayed(widget.delay * widget.index, () {
       if (mounted) _ctrl.forward();
+    });
+
+    // Once the entry animation finishes, drop the FadeTransition entirely.
+    // Keeping a permanently-completed Fade/Scale wrapper in the tree forces
+    // extra compositing layers around every (often very heavy) child.
+    _ctrl.addStatusListener((status) {
+      if (status == AnimationStatus.completed && mounted && !_done) {
+        setState(() => _done = true);
+      }
     });
   }
 
@@ -54,14 +63,10 @@ class _AnimatedListItemState extends State<AnimatedListItem>
 
   @override
   Widget build(BuildContext context) {
+    if (_done) return widget.child;
     return FadeTransition(
       opacity: _opacity,
-      child: ScaleTransition(
-        scale: Tween<double>(begin: 0.98, end: 1.0).animate(
-          CurvedAnimation(parent: _ctrl, curve: Curves.easeOut),
-        ),
-        child: widget.child,
-      ),
+      child: widget.child,
     );
   }
 }

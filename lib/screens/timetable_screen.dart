@@ -8,6 +8,10 @@ import '../widgets/app_card.dart';
 import '../widgets/animated_list_item.dart';
 import '../widgets/shimmer_loading.dart';
 import '../widgets/error_retry_widget.dart';
+import '../widgets/neumorphic_surface.dart';
+import '../widgets/timetable_class_card.dart';
+import '../utils/timetable_parser.dart';
+import '../main.dart';
 
 class TimetableScreen extends StatefulWidget {
   const TimetableScreen({super.key});
@@ -19,6 +23,7 @@ class TimetableScreen extends StatefulWidget {
 class _TimetableScreenState extends State<TimetableScreen> {
   final _authService = AuthService();
   List<dynamic>? _timetable;
+  List<dynamic> _makeups = [];
   bool _loading = true;
   int _selectedDayIndex = 0;
   String? _error;
@@ -29,6 +34,17 @@ class _TimetableScreenState extends State<TimetableScreen> {
 
   final List<String> _shortDays = [
     "MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"
+  ];
+
+  // ─── DEMO PREVIEW ────────────────────────────────────────────────────────
+  // Temporary: set to false to go back to the real empty state.
+  static const bool kShowDemoClasses = true;
+
+  static const _demoClasses = [
+    ('CSE202', '26-505', '09:00 AM - 10:00 AM', ClassAttendanceStatus.present),
+    ('CSE205', '34-602', '11:00 AM - 12:00 PM', ClassAttendanceStatus.absent),
+    ('CSE276', '26-505', '02:00 PM - 03:00 PM', ClassAttendanceStatus.notMarked),
+    ('CSE301', '34-604', '03:00 PM - 04:00 PM', ClassAttendanceStatus.upcoming),
   ];
 
   @override
@@ -47,10 +63,26 @@ class _TimetableScreenState extends State<TimetableScreen> {
       if (forceRefresh) {
         await _authService.validateSession();
       }
-      final timetable = await _authService.fetchTimetable();
+      // Timetable + makeup fetches are independent — run concurrently.
+      Future<List<dynamic>> safeMakeups() async {
+        try {
+          return await _authService.fetchMakeupAdjustments() ?? [];
+        } catch (e) {
+          print('[TIMETABLE_SCREEN] Makeup fetch failed: $e');
+          return <dynamic>[];
+        }
+      }
+
+      final ttResults = await Future.wait<dynamic>([
+        _authService.fetchTimetable(),
+        safeMakeups(),
+      ]);
+      final timetable = ttResults[0] as List<dynamic>?;
+      final makeups = (ttResults[1] as List<dynamic>?) ?? const <dynamic>[];
       if (mounted) {
         setState(() {
           _timetable = timetable;
+          _makeups = makeups;
           _loading = false;
         });
       }
@@ -73,36 +105,24 @@ class _TimetableScreenState extends State<TimetableScreen> {
     if (_timetable != null) {
       print('[TIMETABLE_SCREEN] Grouping ${_timetable!.length} items');
       for (var t in _timetable!) {
-        String rawDay = (t['WeekDay']?.toString() ?? t['Day']?.toString() ?? '').trim();
-        
-        // Handle numeric days (1=Monday, ..., 7=Sunday)
-        final dayMap = {
-          "1": "Monday", "2": "Tuesday", "3": "Wednesday",
-          "4": "Thursday", "5": "Friday", "6": "Saturday", "7": "Sunday"
-        };
-        if (dayMap.containsKey(rawDay)) {
-          rawDay = dayMap[rawDay]!;
-        }
-
-        // Normalize day string (e.g., "MONDAY" or "monday" -> "Monday")
-        String day = '';
-        if (rawDay.isNotEmpty) {
-           day = rawDay[0].toUpperCase() + rawDay.substring(1).toLowerCase();
-        }
+        // Prefers AttendanceDay, falls back to WeekDay/Day; returns null for
+        // the official placeholder row (Day == 0 / AttendanceDay == "NA").
+        final day = resolveWeekdayName(t);
+        if (day == null) continue;
 
         if (grouped.containsKey(day)) {
           final String desc = t['Description']?.toString() ?? 'N/A';
           final String time = (t['AttendanceTime']?.toString() ?? 'N/A').trim();
-          
+
           final codeMatch = RegExp(r'C:([^\s/]+)').firstMatch(desc);
           final groupMatch = RegExp(r'G:([^\s/]+)').firstMatch(desc);
           final roomMatch = RegExp(r'R:\s?([^\n/]+)').firstMatch(desc);
-          
+
           String code = codeMatch?.group(1) ?? '';
           String group = groupMatch?.group(1) ?? '';
           String room = roomMatch?.group(1)?.trim() ?? '';
           String type = desc.split('/').first.trim();
-          
+
           if (code.isEmpty) code = type;
 
           grouped[day]!.add({
@@ -112,14 +132,43 @@ class _TimetableScreenState extends State<TimetableScreen> {
             'room': room.isNotEmpty ? room : 'Room',
             'time': time,
           });
-        } else if (rawDay.isNotEmpty) {
-          print('[TIMETABLE_SCREEN] Unmatched day: "$rawDay" (normalized as "$day")');
+        } else {
+          print('[TIMETABLE_SCREEN] Unmatched day for: $t');
         }
       }
+      _mergeMakeupClasses(grouped);
     } else {
       print('[TIMETABLE_SCREEN] Timetable data is NULL');
+      _mergeMakeupClasses(grouped);
     }
     return grouped;
+  }
+
+  /// Adds date-specific makeup classes into the weekday group for the
+  /// current week. Makeup entries have no weekday field, so they are placed
+  /// by resolving MakeupAdjustmentDate to an actual date in this week.
+  void _mergeMakeupClasses(Map<String, List<Map<String, String>>> grouped) {
+    if (_makeups.isEmpty) return;
+
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final monday = today.subtract(Duration(days: today.weekday - 1));
+
+    for (final item in _makeups) {
+      if (item is! Map) continue;
+      final rawDate = item['MakeupAdjustmentDate']?.toString().trim() ?? '';
+      final date = parseMakeupDate(rawDate);
+      if (date == null) {
+        print('[TIMETABLE_SCREEN] Unparsed makeup date: "$rawDate"');
+        continue;
+      }
+      final offset = date.difference(monday).inDays;
+      if (offset < 0 || offset > 6) continue; // outside the displayed week
+
+      final day = _weekDays[offset];
+      final entry = makeupEntryForDay(item, weekday: day);
+      if (entry != null) grouped[day]!.add(entry);
+    }
   }
 
   Future<void> _onRefresh() async {
@@ -139,62 +188,70 @@ class _TimetableScreenState extends State<TimetableScreen> {
         itemCount: _weekDays.length,
         itemBuilder: (context, index) {
           final isSelected = _selectedDayIndex == index;
+          final isDark = Theme.of(context).brightness == Brightness.dark;
+          final lighting = (isDark
+                  ? NeumorphicLighting.appDark
+                  : NeumorphicLighting.appLight)
+              .copyWith(radius: 15);
+
+          final label = Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Text(
+                _shortDays[index],
+                style: AppTextStyles.caption.copyWith(
+                  fontWeight: FontWeight.w900,
+                  color: isSelected ? const Color(0xFF111111) : AppColors.textTertiary,
+                ),
+              ),
+              if (isSelected)
+                Container(
+                  margin: const EdgeInsets.only(top: 4),
+                  width: 4,
+                  height: 4,
+                  decoration: const BoxDecoration(
+                    color: Color(0xFF111111),
+                    shape: BoxShape.circle,
+                  ),
+                ),
+            ],
+          );
+
           return Padding(
             padding: const EdgeInsets.only(right: 16),
             child: GestureDetector(
               onTap: () {
                 setState(() => _selectedDayIndex = index);
               },
-              child: AnimatedContainer(
-                duration: AppDurations.fast,
-                width: 55,
-                decoration: BoxDecoration(
-                  color: isSelected ? AppColors.primaryBlue : AppColors.bgDashboard,
-                  borderRadius: BorderRadius.circular(15),
-                  boxShadow: isSelected 
-                    ? [
-                        BoxShadow(
-                          color: AppColors.primaryBlue.withOpacity(0.3),
-                          blurRadius: 16,
-                          offset: const Offset(0, 4),
-                        )
-                      ]
-                    : [
-                        BoxShadow(
-                          color: Colors.black.withOpacity(0.25),
-                          blurRadius: 8,
-                          offset: const Offset(10, 10),
-                        ),
-                        const BoxShadow(
-                          color: Colors.white,
-                          blurRadius: 8,
-                          offset: Offset(-10, -10),
-                        ),
-                      ],
-                ),
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    Text(
-                      _shortDays[index],
-                      style: AppTextStyles.caption.copyWith(
-                        fontWeight: FontWeight.w900,
-                        color: isSelected ? Colors.white : AppColors.textTertiary,
+              child: isSelected
+                  ? AnimatedContainer(
+                      duration: AppDurations.fast,
+                      width: 55,
+                      height: 70,
+                      decoration: BoxDecoration(
+                        // Same orange as the "LPU TOUCH" wordmark on Home.
+                        color: AppColors.brandOrangeGlow,
+                        borderRadius: BorderRadius.circular(15),
+                        boxShadow: [
+                          BoxShadow(
+                            color: AppColors.brandOrangeGlow.withValues(
+                              alpha: 0.30,
+                            ),
+                            blurRadius: 16,
+                            offset: const Offset(0, 4),
+                          ),
+                        ],
+                      ),
+                      child: label,
+                    )
+                  : SizedBox(
+                      width: 55,
+                      height: 70,
+                      child: NeumorphicSurface(
+                        lighting: lighting,
+                        child: label,
                       ),
                     ),
-                    if (isSelected)
-                      Container(
-                        margin: const EdgeInsets.only(top: 4),
-                        width: 4,
-                        height: 4,
-                        decoration: const BoxDecoration(
-                          color: Colors.white,
-                          shape: BoxShape.circle,
-                        ),
-                      ),
-                  ],
-                ),
-              ),
             ),
           );
         },
@@ -208,8 +265,14 @@ class _TimetableScreenState extends State<TimetableScreen> {
     final selectedDay = _weekDays[_selectedDayIndex];
     final classes = groupedData[selectedDay] ?? [];
 
-    return Scaffold(
-      backgroundColor: AppColors.bgDashboard,
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+
+    return TabSwipeArea(
+      index: 1,
+      child: Scaffold(
+      backgroundColor: isDark
+          ? NeumorphicLighting.appDark.surface
+          : NeumorphicLighting.appLight.surface,
       appBar: AppBar(
         title: const Text('Weekly Schedule', style: AppTextStyles.navBarTitle),
         backgroundColor: Colors.transparent,
@@ -232,21 +295,47 @@ class _TimetableScreenState extends State<TimetableScreen> {
                   children: [
                 _buildDaySelector(),
                 Expanded(
-                  child: classes.isEmpty 
+                  child: classes.isEmpty && !kShowDemoClasses 
                   ? AnimatedListItem(
                       index: 0,
                       child: Padding(
-                        padding: const EdgeInsets.only(top: 40),
-                        child: Column(
-                          children: [
-                            Icon(Icons.event_available_outlined, size: 64, color: AppColors.textTertiary.withOpacity(0.2)),
-                            const SizedBox(height: 16),
-                            Text(
-                              'No classes scheduled for $selectedDay',
-                              style: AppTextStyles.body.copyWith(color: AppColors.textTertiary),
-                              textAlign: TextAlign.center,
-                            ),
-                          ],
+                        padding: const EdgeInsets.fromLTRB(
+                          AppSpacing.screenH,
+                          40,
+                          AppSpacing.screenH,
+                          0,
+                        ),
+                        child: NeumorphicSurface(
+                          padding: const EdgeInsets.all(AppSpacing.xxl),
+                          lighting: isDark
+                              ? NeumorphicLighting.appDark
+                              : NeumorphicLighting.appLight,
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Container(
+                                width: 56,
+                                height: 56,
+                                decoration: BoxDecoration(
+                                  shape: BoxShape.circle,
+                                  color: AppColors.brandOrangeGlow
+                                      .withValues(alpha: 0.12),
+                                ),
+                                child: Icon(
+                                  Icons.event_available_outlined,
+                                  size: 28,
+                                  color: AppColors.brandOrangeGlow,
+                                ),
+                              ),
+                              const SizedBox(height: 16),
+                              Text(
+                                'No classes scheduled for $selectedDay',
+                                style: AppTextStyles.body
+                                    .copyWith(color: AppColors.textTertiary),
+                                textAlign: TextAlign.center,
+                              ),
+                            ],
+                          ),
                         ),
                       ),
                     )
@@ -257,101 +346,36 @@ class _TimetableScreenState extends State<TimetableScreen> {
                         crossAxisCount: 2,
                         mainAxisSpacing: AppSpacing.xl,
                         crossAxisSpacing: AppSpacing.xl,
-                        mainAxisExtent: 110,
+                        mainAxisExtent: 96,
                       ),
-                      itemCount: classes.length,
+                      itemCount: classes.isEmpty
+                          ? _demoClasses.length
+                          : classes.length,
                       itemBuilder: (context, index) {
+                        if (classes.isEmpty) {
+                          final d = _demoClasses[index];
+                          return AnimatedListItem(
+                            index: index,
+                            key: ValueKey('${selectedDay}_demo_$index'),
+                            child: TimetableClassCard(
+                              code: d.$1,
+                              room: d.$2,
+                              time: d.$3,
+                              status: d.$4,
+                            ),
+                          );
+                        }
                         final c = classes[index];
+                        final isMakeup = c['status'] == 'makeup';
                         return AnimatedListItem(
                           index: index,
                           key: ValueKey('${selectedDay}_$index'),
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(horizontal: AppSpacing.md, vertical: 12),
-                            decoration: BoxDecoration(
-                              color: AppColors.bgDashboard,
-                              borderRadius: BorderRadius.circular(AppRadius.lg),
-                              boxShadow: [
-                                BoxShadow(
-                                  color: Colors.black.withValues(alpha: 0.08),
-                                  blurRadius: 15,
-                                  offset: const Offset(10, 10),
-                                ),
-                                const BoxShadow(
-                                  color: Colors.white,
-                                  blurRadius: 15,
-                                  offset: Offset(-10, -10),
-                                ),
-                              ],
-                            ),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              mainAxisAlignment: MainAxisAlignment.center,
-                              children: [
-                                Row(
-                                  children: [
-                                    Expanded(
-                                      child: Text(
-                                        (c['code'] ?? '').toUpperCase(),
-                                        style: AppTextStyles.headline.copyWith(
-                                          fontWeight: FontWeight.w900,
-                                          fontSize: 15,
-                                          color: Colors.black,
-                                        ),
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                      ),
-                                    ),
-                                    const SizedBox(width: 4),
-                                    Container(
-                                      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
-                                      decoration: BoxDecoration(
-                                        color: AppColors.brandOrangeGlow.withValues(alpha: 0.1),
-                                        borderRadius: BorderRadius.circular(4),
-                                      ),
-                                      child: Text(
-                                        c['time'] ?? 'N/A',
-                                        style: AppTextStyles.caption.copyWith(
-                                          fontWeight: FontWeight.w800,
-                                          fontSize: 9,
-                                          color: AppColors.brandOrangeGlow,
-                                        ),
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                                const SizedBox(height: 4),
-                                Text(
-                                  c['room'] ?? 'Room',
-                                  style: AppTextStyles.caption.copyWith(
-                                    color: AppColors.textPrimary,
-                                    fontWeight: FontWeight.w800,
-                                    fontSize: 12,
-                                  ),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                                Text(
-                                  "Type-${c['type'] ?? ''}",
-                                  style: AppTextStyles.caption.copyWith(
-                                    color: const Color(0xFF878D96), // Solid equivalent of Primary with 0.5 opacity
-                                    fontWeight: FontWeight.w600,
-                                    fontSize: 10,
-                                  ),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                                Text(
-                                  "Group-${(c['group']?.isNotEmpty ?? false) ? c['group'] : 'All'}",
-                                  style: AppTextStyles.caption.copyWith(
-                                    color: const Color(0xFF878D96), // Solid equivalent
-                                    fontWeight: FontWeight.w600,
-                                    fontSize: 10,
-                                  ),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                              ],
-                            ),
+                          child: TimetableClassCard(
+                            code: c['code'] ?? '',
+                            room: c['room'] ?? 'Room',
+                            time: (c['time'] ?? '').isEmpty ? '—' : c['time']!,
+                            isMakeup: isMakeup,
+                            makeupDate: isMakeup ? c['date'] : null,
                           ),
                         );
                       },
@@ -359,6 +383,7 @@ class _TimetableScreenState extends State<TimetableScreen> {
                 ),
               ],
             ),
+      ),
       ),
     );
   }
@@ -393,10 +418,10 @@ class _TimetableSkeleton extends StatelessWidget {
               crossAxisCount: 2,
               mainAxisSpacing: AppSpacing.xl,
               crossAxisSpacing: AppSpacing.xl,
-              mainAxisExtent: 110,
+              mainAxisExtent: 96,
             ),
             itemCount: 6,
-            itemBuilder: (_, __) => ShimmerLoading.card(height: 110),
+            itemBuilder: (_, __) => ShimmerLoading.card(height: 96),
           ),
         ),
       ],

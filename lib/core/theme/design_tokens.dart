@@ -16,6 +16,9 @@ class AppColors {
   static const Color primaryBlueLt   = Color(0xFF3B82F6); // Lighter variant
   static const Color brandOrange     = Color(0xFFF26522); // LPU identity orange
   static const Color brandOrangeGlow = Color(0xFFFF8C00); // Logo / glow orange
+  /// Links and emphasised tokens (dates, times, rooms, phones) inside message
+  /// bodies. Matches the official app's #f5821f exactly.
+  static const Color linkOrange      = Color(0xFFF5821F);
 
   // Splash
   static const Color splashDark       = Color(0xFF0D1B2A);

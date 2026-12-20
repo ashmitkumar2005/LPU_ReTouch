@@ -34,7 +34,7 @@ class BiometricService {
   Future<bool> authenticate() async {
     try {
       final bool didAuthenticate = await _auth.authenticate(
-        localizedReason: 'Please authenticate to sign in to LPU Touch',
+        localizedReason: 'Please authenticate to sign in to LPU ReTouch',
         options: const AuthenticationOptions(
           stickyAuth: true,
           biometricOnly: true,

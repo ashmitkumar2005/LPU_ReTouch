@@ -1,47 +1,65 @@
-import 'dart:convert';
-import 'package:dio/dio.dart';
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import '../models/attendance_models.dart';
 import 'auth_service.dart';
+import 'student_service.dart';
 
+/// Attendance facade over [StudentService] (which goes through [ApiClient]).
+///
+/// Kept as its own class because screens/tests already construct
+/// `AttendanceService(AuthService())`.
 class AttendanceService {
-  final Dio _dio = Dio();
-  final AuthService _authService;
-  final FlutterSecureStorage _storage = const FlutterSecureStorage();
-  
-  final String _baseUrl = 'https://ums.lpu.in/umswebservice/umswebservice.svc';
+  AttendanceService([AuthService? _authService]);
 
-  AttendanceService(this._authService);
+  final StudentService _student = StudentService();
 
-  Future<dynamic> fetchAttendance() async {
-    final token = await _storage.read(key: 'lpu_token');
-    final userId = await _storage.read(key: 'lpu_userId');
-    final deviceId = await _storage.read(key: 'lpu_deviceId') ?? 'flutter-123';
+  /// `GET /StudentAttendanceForServiceNew/{userId}/{token}/{deviceId}`
+  Future<List<AttendanceCourse>> fetchAttendanceCourses({
+    bool forceRefresh = false,
+  }) =>
+      _student.fetchAttendanceCourses(forceRefresh: forceRefresh);
 
-    if (token == null || userId == null) {
-      throw Exception('User is not logged in');
-    }
+  /// Legacy raw-list shape kept for callers that still expect maps.
+  Future<List<Map<String, dynamic>>> fetchAttendance() async {
+    final courses = await _student.fetchAttendanceCourses();
+    return courses.map((c) => c.raw).toList();
+  }
 
-    try {
-      final response = await _dio.get(
-        '$_baseUrl/StudentAttendanceForServiceNew/$userId/$token/$deviceId',
-        options: Options(
-          headers: {
-            "Content-Type": "application/json"
-          },
-        ),
+  /// `GET /StudentAttendanceDetailForService/{userId}/{token}/{deviceId}/{courseCode}`
+  Future<List<AttendanceDetailEntry>> fetchAttendanceDetail(
+    String courseCode, {
+    bool forceRefresh = false,
+  }) =>
+      _student.fetchAttendanceDetail(courseCode, forceRefresh: forceRefresh);
+
+  /// `GET /CheckLeaveAuthorityExists/{token}/{deviceId}/{userId}`
+  Future<bool> checkRectificationAuthority() =>
+      _student.checkAttendanceRectificationAuthority();
+
+  /// `GET /GetAttendanceRectificationReasons/{token}/{deviceId}/{userId}`
+  Future<List<RectificationReason>> fetchRectificationReasons() =>
+      _student.fetchRectificationReasons();
+
+  /// `GET /GetMyAttendanceRectificationRequest/{token}/{deviceId}/{userId}`
+  Future<List<RectificationRequest>> fetchRectificationRequests() =>
+      _student.fetchRectificationRequests();
+
+  /// `POST /SaveAttendanceRectification`
+  Future<int> saveRectification({
+    required String rectificationDate,
+    required String inTime,
+    required String outTime,
+    required String remarks,
+    required String reasonId,
+    String type = 'S',
+  }) =>
+      _student.saveAttendanceRectification(
+        rectificationDate: rectificationDate,
+        inTime: inTime,
+        outTime: outTime,
+        remarks: remarks,
+        reasonId: reasonId,
+        type: type,
       );
 
-      if (response.statusCode == 200) {
-        // UMS usually returns a direct JSON array for this endpoint
-        return response.data;
-      } else {
-        throw Exception('Server returned ${response.statusCode}');
-      }
-    } on DioException catch (e) {
-      throw Exception('Network error: ${e.message}');
-    } catch (e) {
-      throw Exception('Failed to fetch attendance: $e');
-    }
-  }
+  /// `GET /GetCurrentDateTime`
+  Future<String?> fetchServerDateTime() => _student.fetchServerDateTime();
 }
-

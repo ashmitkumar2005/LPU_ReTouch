@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../core/theme/design_tokens.dart';
 import '../core/theme/app_text_styles.dart';
+import '../utils/menu_router.dart';
 
 class LiquidSearchOverlay extends StatefulWidget {
   final Offset origin;
@@ -73,10 +74,10 @@ class _LiquidSearchOverlayState extends State<LiquidSearchOverlay> with SingleTi
 
   @override
   Widget build(BuildContext context) {
-    return WillPopScope(
-      onWillPop: () async {
-        _close();
-        return false;
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _close();
       },
       child: Scaffold(
         backgroundColor: Colors.transparent,
@@ -158,7 +159,7 @@ class _LiquidSearchOverlayState extends State<LiquidSearchOverlay> with SingleTi
                       ),
                       const SizedBox(height: AppSpacing.xxl),
                       
-                      // Results
+                      // Results (or full catalogue suggestions when empty)
                       Expanded(
                         child: _results.isEmpty && _searchController.text.isNotEmpty
                             ? Center(
@@ -167,16 +168,23 @@ class _LiquidSearchOverlayState extends State<LiquidSearchOverlay> with SingleTi
                                   style: AppTextStyles.subhead.copyWith(color: AppColors.textTertiary),
                                 ),
                               )
-                            : ListView.builder(
-                                itemCount: _results.length,
+                            : Builder(builder: (context) {
+                                final list = _searchController.text.isEmpty
+                                    ? widget.menus
+                                    : _results;
+                                return ListView.builder(
+                                itemCount: list.length,
                                 itemBuilder: (context, index) {
-                                  final item = _results[index];
+                                  final item = list[index];
                                   final title = (item['MenuText'] ?? '').toString();
-                                  
+
                                   String category = "Explore";
-                                  if (title.contains('Fee') || title.contains('Marks')) category = "Accounts";
-                                  if (title.contains('Time') || title.contains('Attendance')) category = "Academic";
-                                  if (title.contains('Drive') || title.contains('Placement')) category = "Career";
+                                  final lower = title.toLowerCase();
+                                  if (lower.contains('fee') || lower.contains('marks') || lower.contains('result') || lower.contains('report')) category = "Accounts";
+                                  if (lower.contains('time') || lower.contains('attendance') || lower.contains('admit') || lower.contains('seating') || lower.contains('exam') || lower.contains('quiz') || lower.contains('timetable')) category = "Academic";
+                                  if (lower.contains('drive') || lower.contains('placement')) category = "Career";
+                                  if (lower.contains('library') || lower.contains('hostel') || lower.contains('leave') || lower.contains('transport') || lower.contains('mess') || lower.contains('laundry') || lower.contains('doctor') || lower.contains('visitor') || lower.contains('dues') || lower.contains('inventory') || lower.contains('certificate')) category = "Campus";
+                                  if (lower.contains('rms') || lower.contains('edurev') || lower.contains('minor') || lower.contains('game') || lower.contains('thrive') || lower.contains('feedback')) category = "Services";
 
                                   return Padding(
                                     padding: const EdgeInsets.only(bottom: AppSpacing.md),
@@ -206,6 +214,18 @@ class _LiquidSearchOverlayState extends State<LiquidSearchOverlay> with SingleTi
                                         ),
                                         child: Row(
                                           children: [
+                                            Container(
+                                              width: 40,
+                                              height: 40,
+                                              alignment: Alignment.center,
+                                              decoration: BoxDecoration(
+                                                color: AppColors.primaryBlue.withValues(alpha: 0.08),
+                                                shape: BoxShape.circle,
+                                              ),
+                                              child: Icon(MenuRouter.iconFor(title),
+                                                  size: 20, color: AppColors.primaryBlue),
+                                            ),
+                                            const SizedBox(width: 12),
                                             Expanded(
                                               child: Column(
                                                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -236,7 +256,8 @@ class _LiquidSearchOverlayState extends State<LiquidSearchOverlay> with SingleTi
                                     ),
                                   );
                                 },
-                              ),
+                              );
+                              }),
                       ),
                     ],
                   ),

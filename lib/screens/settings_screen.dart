@@ -6,6 +6,9 @@ import '../core/theme/app_text_styles.dart';
 import '../widgets/animated_list_item.dart';
 import '../services/auth_service.dart';
 import '../services/biometric_service.dart';
+import '../services/cache_service.dart';
+import '../utils/menu_router.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'quick_access_settings_screen.dart';
 import '../main.dart';
 
@@ -28,15 +31,26 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _loadSettings();
   }
 
+  static const _notifPrefKey = 'lpu_notifications_enabled';
+
   Future<void> _loadSettings() async {
     final supported = await _biometricService.isBiometricSupported();
     final enabled = await _biometricService.isBiometricEnabled();
+    final prefs = await SharedPreferences.getInstance();
+    final notif = prefs.getBool(_notifPrefKey) ?? true;
     if (mounted) {
       setState(() {
         _biometricSupported = supported;
         _biometricsEnabled = enabled;
+        _notificationsEnabled = notif;
       });
     }
+  }
+
+  Future<void> _toggleNotifications(bool val) async {
+    setState(() => _notificationsEnabled = val);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_notifPrefKey, val);
   }
 
   Future<void> _toggleBiometrics(bool val) async {
@@ -118,7 +132,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               icon: Icons.notifications_none_rounded,
               title: 'Push Notifications',
               value: _notificationsEnabled,
-              onChanged: (val) => setState(() => _notificationsEnabled = val),
+              onChanged: _toggleNotifications,
             ),
           ),
           AnimatedListItem(
@@ -131,12 +145,60 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
 
           const SizedBox(height: AppSpacing.xxl),
+          _buildSectionHeader('SHORTCUTS'),
+          AnimatedListItem(
+            index: 10,
+            child: _SettingsTile(
+              icon: Icons.emoji_events_outlined,
+              title: 'Result & Marks',
+              subtitle: 'Results, marks detail, report card',
+              onTap: () => MenuRouter.open(context, 'Result'),
+            ),
+          ),
+          AnimatedListItem(
+            index: 11,
+            child: _SettingsTile(
+              icon: Icons.calendar_month_outlined,
+              title: 'Timetable & Make-up',
+              subtitle: 'Weekly schedule and make-up classes',
+              onTap: () => MenuRouter.open(context, 'Time table'),
+            ),
+          ),
+          AnimatedListItem(
+            index: 12,
+            child: _SettingsTile(
+              icon: Icons.how_to_reg_outlined,
+              title: 'Attendance',
+              subtitle: 'Course attendance and rectification',
+              onTap: () => MenuRouter.open(context, 'Attendance'),
+            ),
+          ),
+          AnimatedListItem(
+            index: 13,
+            child: _SettingsTile(
+              icon: Icons.receipt_long_outlined,
+              title: 'Fees',
+              subtitle: 'Statement, balance, receipts, extension',
+              onTap: () => MenuRouter.open(context, 'Fee Statement'),
+            ),
+          ),
+          AnimatedListItem(
+            index: 14,
+            child: _SettingsTile(
+              icon: Icons.local_library_outlined,
+              title: 'Library',
+              subtitle: 'Search books, issued books, location',
+              onTap: () => MenuRouter.open(context, 'Library'),
+            ),
+          ),
+
+          const SizedBox(height: AppSpacing.xxl),
           _buildSectionHeader('ABOUT'),
           AnimatedListItem(
             index: 5,
             child: _SettingsTile(
               icon: Icons.info_outline_rounded,
-              title: 'LPU TOUCH v2.0',
+              title: 'LPU ReTouch v2.0',
               subtitle: 'Redesigned for premium experience',
             ),
           ),
@@ -145,11 +207,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             child: _SettingsTile(
               icon: Icons.feedback_outlined,
               title: 'Give Feedback',
-              onTap: () {
-                 ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(content: Text('Feedback section coming soon')),
-                );
-              },
+              onTap: () => MenuRouter.open(context, 'Feedback'),
             ),
           ),
 
@@ -203,9 +261,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
         iconColor: AppColors.primaryBlue,
         actionLabel: 'Clear',
         actionColor: AppColors.error,
-        onAction: () {
+        onAction: () async {
+          await CacheService().invalidateAll();
+          if (!context.mounted) return;
+          Navigator.pop(context);
           ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('Cache cleared!')),
+            const SnackBar(content: Text('Cache cleared!'), behavior: SnackBarBehavior.floating),
           );
         },
       ),

@@ -121,4 +121,11 @@ class CacheService {
   static const Duration timetableTTL     = Duration(hours: 6);
   static const Duration qrDataTTL        = Duration(minutes: 10);
   static const Duration menusTTL         = Duration(hours: 6);
+  static const Duration attendanceTTL    = Duration(minutes: 15);
+  static const Duration messagesTTL      = Duration(minutes: 30);
+  static const Duration resultsTTL       = Duration(minutes: 30);
+  static const Duration feesTTL          = Duration(minutes: 30);
+  static const Duration libraryTTL       = Duration(minutes: 30);
+  static const Duration placementTTL     = Duration(minutes: 30);
+  static const Duration generalTTL       = Duration(minutes: 15);
 }

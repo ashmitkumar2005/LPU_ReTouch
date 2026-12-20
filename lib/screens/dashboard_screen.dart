@@ -11,6 +11,10 @@ import '../core/theme/app_text_styles.dart';
 import '../widgets/shimmer_loading.dart';
 import '../widgets/app_card.dart';
 import '../widgets/animated_list_item.dart';
+import '../widgets/timetable_class_card.dart';
+import '../widgets/neumorphic_surface.dart';
+import '../utils/timetable_parser.dart';
+import '../utils/menu_router.dart';
 import '../widgets/error_retry_widget.dart';
 import 'announcements_screen.dart';
 import 'messages_screen.dart';
@@ -36,6 +40,32 @@ const Map<String, IconData> _menuIcons = {
   'Placement Drive': Icons.work_outline,
   'Visitor Gate Pass': Icons.confirmation_number_outlined,
   'Doctor Appointment': Icons.local_hospital_outlined,
+  'Report Card': Icons.description_outlined,
+  'Admit Card': Icons.badge_outlined,
+  'Exam Attendance': Icons.fact_check_outlined,
+  'Quick Quiz': Icons.quiz_outlined,
+  'Fee Extension': Icons.event_repeat_rounded,
+  'Fee Undertaking': Icons.edit_note_rounded,
+  'Fee Receipt': Icons.receipt_outlined,
+  'Library': Icons.local_library_outlined,
+  'Hostel & Leave': Icons.hotel_outlined,
+  'Transport': Icons.directions_bus_outlined,
+  'No Dues': Icons.fact_check_outlined,
+  'Certificates': Icons.workspace_premium_outlined,
+  'Mess & Laundry': Icons.local_laundry_service_outlined,
+  'RMS': Icons.build_circle_outlined,
+  'Minor Polling': Icons.how_to_vote_outlined,
+  'EduRev': Icons.school_outlined,
+  'Gamification': Icons.emoji_events_outlined,
+  'TenToThrive': Icons.self_improvement_outlined,
+  'Feedback': Icons.rate_review_outlined,
+  'Sample Papers': Icons.menu_book_outlined,
+  'Continue Fee': Icons.payments_outlined,
+  'BackToBasics': Icons.auto_stories_outlined,
+  'Exam Tasks': Icons.assignment_turned_in_outlined,
+  'Phone Directory': Icons.contact_phone_outlined,
+  'Holidays': Icons.beach_access_outlined,
+  'Appointments': Icons.event_available_outlined,
 };
 
 class DashboardScreen extends StatefulWidget {
@@ -52,6 +82,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
   Map<String, dynamic>? _user;
   List<dynamic> _menus = [];
   List<dynamic>? _timetable;
+  List<dynamic> _makeups = [];
   bool _loading = true;
   String? _error;
 
@@ -73,18 +104,34 @@ class _DashboardScreenState extends State<DashboardScreen> {
   Future<void> _load({bool forceRefresh = false}) async {
     try {
       if (mounted) setState(() { _loading = true; _error = null; });
-      final user = await _authService.getUser();
-      final menus = await _authService.getMenus();
-      final timetable = await _authService.fetchTimetable();
+      // All four sources are independent — fetch concurrently instead of
+      // serially (was 4 sequential round trips before first paint).
+      Future<List<dynamic>> safeMakeups() async {
+        try {
+          return await _authService.fetchMakeupAdjustments() ?? [];
+        } catch (e) {
+          print('[DASHBOARD] Makeup fetch failed: $e');
+          return <dynamic>[];
+        }
+      }
+
+      final results = await Future.wait<dynamic>([
+        _authService.getUser(),
+        _authService.getMenus(),
+        _authService.fetchTimetable(),
+        safeMakeups(),
+      ]);
+      final user = results[0] as Map<String, dynamic>?;
+      final menus = (results[1] as List<dynamic>?) ?? const <dynamic>[];
+      final timetable = results[2] as List<dynamic>?;
+      final makeups = (results[3] as List<dynamic>?) ?? const <dynamic>[];
       if (mounted) {
         setState(() {
           _user = user;
-          _menus = menus
-              .where((m) =>
-                  m['MenuText'] != null &&
-                  m['RouteName'] != 'OutAppBrowser')
-              .toList();
+          // UMS MenuList + app built-in entries (Phase B–E screens), deduped.
+          _menus = MenuRouter.catalog(menus);
           _timetable = timetable;
+          _makeups = makeups;
           _loading = false;
         });
       }
@@ -110,24 +157,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
   }
 
   // Filter based on user selection in QuickAccessService
-  List<dynamic> _getFilteredItems(List<dynamic> menus, List<String> selected) {
-    if (selected.isEmpty) {
-      return menus.where((item) =>
-          item['MenuText'] != 'Announcements' &&
-          item['MenuText'] != 'Messages').take(6).toList();
-    }
-    
-    // Sort and filter based on selection
-    final List<dynamic> filtered = [];
-    for (var title in selected) {
-      final match = menus.firstWhere(
-        (m) => m['MenuText'] == title, 
-        orElse: () => null
-      );
-      if (match != null) filtered.add(match);
-    }
-    return filtered;
-  }
+  List<dynamic> _getFilteredItems(List<dynamic> menus, List<String> selected) =>
+      MenuRouter.filterQuickAccess(menus, selected);
 
   @override
   Widget build(BuildContext context) {
@@ -135,8 +166,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
         (_user?['ExtractedName'] ?? 'Student').toString().split(' ')[0];
     final regNo = _user?['RegNo'] ?? '';
 
-    return Scaffold(
-      backgroundColor: AppColors.bgDashboard,
+    return TabSwipeArea(
+      index: 0,
+      child: Scaffold(
+      backgroundColor: const Color(0xFFF2F2F2),
       body: _loading
           ? const _DashboardSkeleton()
           : _error != null
@@ -209,12 +242,12 @@ class _DashboardScreenState extends State<DashboardScreen> {
                                                 boxShadow: [
                                                   BoxShadow(
                                                     color: Colors.black.withOpacity(0.25),
-                                                    blurRadius: 20,
+                                                    blurRadius: 10,
                                                     offset: const Offset(10, 10),
                                                   ),
                                                   const BoxShadow(
                                                     color: Colors.white,
-                                                    blurRadius: 20,
+                                                    blurRadius: 10,
                                                     offset: Offset(-10, -10),
                                                   ),
                                                 ],
@@ -348,20 +381,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
                                         origin: origin,
                                         menus: _menus,
                                         onItemSelected: (item) {
-                                          final title = item['MenuText'];
-                                          if (title == 'Announcements') {
-                                            Navigator.push(context, MaterialPageRoute(builder: (_) => const AnnouncementsScreen()));
-                                          } else if (title == 'Messages') {
-                                            Navigator.push(context, MaterialPageRoute(builder: (_) => const MessagesScreen()));
-                                          } else {
-                                            ScaffoldMessenger.of(context).showSnackBar(
-                                              SnackBar(
-                                                content: Text('Opening $title...'),
-                                                behavior: SnackBarBehavior.floating,
-                                                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                                              ),
-                                            );
-                                          }
+                                          final title = (item['MenuText'] ?? '').toString();
+                                          MenuRouter.open(context, title);
                                         },
                                       ),
                                     ),
@@ -379,7 +400,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                         index: 1,
                         child: Semantics(
                           header: true,
-                          label: 'Welcome to LPU Touch',
+                          label: 'Welcome to LPU ReTouch',
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
@@ -415,24 +436,11 @@ class _DashboardScreenState extends State<DashboardScreen> {
                       // 4. Quick Access Card
                       AnimatedListItem(
                         index: 3,
-                        child: Container(
+                        child: NeumorphicSurface(
                           padding: const EdgeInsets.all(AppSpacing.md),
-                          decoration: BoxDecoration(
-                            color: AppColors.bgDashboard,
-                            borderRadius: BorderRadius.circular(AppRadius.lg),
-                            boxShadow: [
-                              BoxShadow(
-                                color: Colors.black.withOpacity(0.25),
-                                blurRadius: 30,
-                                offset: const Offset(14, 14),
-                              ),
-                              const BoxShadow(
-                                color: Colors.white,
-                                blurRadius: 30,
-                                offset: Offset(-14, -14),
-                              ),
-                            ],
-                          ),
+                          lighting: Theme.of(context).brightness == Brightness.dark
+                              ? NeumorphicLighting.appDark
+                              : NeumorphicLighting.appLight,
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
@@ -463,7 +471,13 @@ class _DashboardScreenState extends State<DashboardScreen> {
                                     ),
                                     itemCount: items.length,
                                     itemBuilder: (context, index) =>
-                                        _MenuCard(item: items[index]),
+                                        _MenuCard(
+                                          item: items[index],
+                                          onTap: () => MenuRouter.open(
+                                            context,
+                                            (items[index]['MenuText'] ?? '').toString(),
+                                          ),
+                                        ),
                                   );
                                 },
                               ),
@@ -477,78 +491,140 @@ class _DashboardScreenState extends State<DashboardScreen> {
                 ),
               ),
             ),
+      ),
     );
+  }
+
+  // ─── DEMO PREVIEW ────────────────────────────────────────────────────────
+  //  Temporary: flip kShowDemoClassCards to false (or delete this block) to go
+  //  back to real data. Renders the *actual* card widgets with sample values so
+  //  the design can be reviewed when the day has no classes.
+  static const bool kShowDemoClassCards = true;
+
+  static const List<Map<String, String>> _demoClasses = [
+    {
+      'code': 'CSE202',
+      'type': 'CR',
+      'group': '1',
+      'room': '26-505',
+      'time': '09:00 AM - 10:00 AM',
+      'status': 'present',
+    },
+    {
+      'code': 'CSE205',
+      'type': 'CR1',
+      'group': '2',
+      'room': '34-602',
+      'time': '11:00 AM - 12:00 PM',
+      'status': 'absent',
+    },
+    {
+      'code': 'CSE276',
+      'type': 'CR',
+      'group': '1',
+      'room': '26-505',
+      'time': '02:00 PM - 03:00 PM',
+      'status': 'notMarked',
+    },
+    {
+      'code': 'CSE301',
+      'type': 'CR',
+      'group': '3',
+      'room': '34-604',
+      'time': '03:00 PM - 04:00 PM',
+      'status': 'upcoming',
+    },
+  ];
+
+  static ClassAttendanceStatus? _statusFrom(String? raw) {
+    switch (raw) {
+      case 'present':
+        return ClassAttendanceStatus.present;
+      case 'absent':
+        return ClassAttendanceStatus.absent;
+      case 'notMarked':
+        return ClassAttendanceStatus.notMarked;
+      case 'upcoming':
+        return ClassAttendanceStatus.upcoming;
+      default:
+        return null;
+    }
   }
 
   // ─── Timetable Layout (Neumorphic Soft UI Grid) ─────────────────────────
   Widget _buildTimetable() {
     final now = DateTime.now();
-    final isWeekend = now.weekday == DateTime.saturday || now.weekday == DateTime.sunday;
 
     final List<Map<String, String>> todaysTimetable = [];
 
+    final String todayName = kWeekdays[now.weekday - 1];
+
     if (_timetable != null && _timetable!.isNotEmpty) {
-      final String todayName = [
-        "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"
-      ][now.weekday - 1];
+      // Prefers AttendanceDay (what the official app groups by), then
+      // WeekDay/Day; drops the Day == 0 / AttendanceDay == "NA" placeholder row.
+      final List<dynamic> todayClasses = _timetable!
+          .where((t) =>
+              resolveWeekdayName(t)?.toLowerCase() == todayName.toLowerCase())
+          .toList();
 
-      // Filter for today's classes
-      final List<dynamic> todayClasses = _timetable!.where((t) {
-        String rawDay = (t['WeekDay']?.toString() ?? t['Day']?.toString() ?? '').trim();
+      for (var t in todayClasses) {
+        final String desc = t['Description']?.toString() ?? 'N/A';
+        final String time = (t['AttendanceTime']?.toString() ?? 'N/A').trim();
         
-        // Handle numeric days (1=Monday, ..., 7=Sunday)
-        final dayMap = {
-          "1": "Monday", "2": "Tuesday", "3": "Wednesday",
-          "4": "Thursday", "5": "Friday", "6": "Saturday", "7": "Sunday"
-        };
-        if (dayMap.containsKey(rawDay)) {
-          rawDay = dayMap[rawDay]!;
-        }
+        final codeMatch = RegExp(r'C:([^\s/]+)').firstMatch(desc);
+        final groupMatch = RegExp(r'G:([^\s/]+)').firstMatch(desc);
+        final roomMatch = RegExp(r'R:\s?([^\n/]+)').firstMatch(desc);
         
-        return rawDay.toLowerCase() == todayName.toLowerCase();
-      }).toList();
+        String code = codeMatch?.group(1) ?? '';
+        String group = groupMatch?.group(1) ?? '';
+        String room = roomMatch?.group(1)?.trim() ?? '';
+        String type = desc.split('/').first.trim();
+        
+        if (code.isEmpty) code = type;
 
-      if (todayClasses.isNotEmpty) {
-        for (var t in todayClasses) {
-          final String desc = t['Description']?.toString() ?? 'N/A';
-          final String time = (t['AttendanceTime']?.toString() ?? 'N/A').trim();
-          
-          final codeMatch = RegExp(r'C:([^\s/]+)').firstMatch(desc);
-          final groupMatch = RegExp(r'G:([^\s/]+)').firstMatch(desc);
-          final roomMatch = RegExp(r'R:\s?([^\n/]+)').firstMatch(desc);
-          
-          String code = codeMatch?.group(1) ?? '';
-          String group = groupMatch?.group(1) ?? '';
-          String room = roomMatch?.group(1)?.trim() ?? '';
-          String type = desc.split('/').first.trim();
-          
-          if (code.isEmpty) code = type;
-
-          todaysTimetable.add({
-            'code': code.toUpperCase(),
-            'type': type,
-            'group': group,
-            'room': room.isNotEmpty ? room : 'Room',
-            'time': time,
-          });
-        }
-      } else if (isWeekend) {
-        todaysTimetable.addAll(List.generate(8, (_) => {
-          'code': '', 'room': 'No class', 'time': '-', 'type': '', 'group': ''
-        }));
-      } else {
         todaysTimetable.add({
-          'code': 'No classes scheduled', 'room': 'Free Day', 'time': '-', 'type': '', 'group': ''
+          'code': code.toUpperCase(),
+          'type': type,
+          'group': group,
+          'room': room.isNotEmpty ? room : 'Room',
+          'time': time,
         });
       }
-    } else if (isWeekend) {
-      todaysTimetable.addAll(List.generate(8, (_) => {
-        'code': '', 'room': 'No class', 'time': '-', 'type': '', 'group': ''
-      }));
+    }
+
+    // Date-specific make-up / adjustment classes for today.
+    // No weekday field exists on these rows; they are matched by date.
+    for (final item in _makeups) {
+      if (item is! Map) continue;
+      final date =
+          parseMakeupDate(item['MakeupAdjustmentDate']?.toString() ?? '');
+      if (date == null || !isSameDay(date, now)) continue;
+      final entry = makeupEntryForDay(item);
+      if (entry != null) todaysTimetable.add(entry);
+    }
+
+    // No classes today → show ONE clear message instead of padding the grid
+    // with empty "No class" placeholder slots.
+    //
+    // Note: there is deliberately NO weekend special-case here. LPU schedules
+    // Saturday and even Sunday sessions, so a weekend date is not proof of a
+    // free day. This copy is shown only when the day has literally zero classes.
+    final IconData emptyIcon;
+    final String emptyTitle;
+    final String emptySubtitle;
+    if (_timetable == null) {
+      emptyIcon = Icons.cloud_off_rounded;
+      emptyTitle = 'Timetable unavailable';
+      emptySubtitle = 'Pull down to refresh and try again.';
     } else {
-      todaysTimetable.addAll(List.generate(8, (_) => {
-        'code': '', 'room': 'Loading...', 'time': '-', 'type': '', 'group': ''
-      }));
+      emptyIcon = Icons.event_available_rounded;
+      emptyTitle = 'No classes today';
+      emptySubtitle = 'Your schedule is clear for today.';
+    }
+
+    // Demo preview: only fills in when there is genuinely nothing to show.
+    if (kShowDemoClassCards && todaysTimetable.isEmpty) {
+      todaysTimetable.addAll(_demoClasses);
     }
 
     return Padding(
@@ -567,95 +643,111 @@ class _DashboardScreenState extends State<DashboardScreen> {
             ),
           ),
           const SizedBox(height: AppSpacing.lg),
-          GridView.builder(
-            shrinkWrap: true,
-            physics: const NeverScrollableScrollPhysics(),
-            padding: EdgeInsets.zero,
-            gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-              crossAxisCount: 2,
-              mainAxisSpacing: AppSpacing.xl, // Increase spacing for Neumorphic shadows
-              crossAxisSpacing: AppSpacing.xl,
-              mainAxisExtent: 85,
+          if (todaysTimetable.isEmpty)
+            _EmptyTimetableCard(
+              icon: emptyIcon,
+              title: emptyTitle,
+              subtitle: emptySubtitle,
+            )
+          else
+            GridView.builder(
+              shrinkWrap: true,
+              physics: const NeverScrollableScrollPhysics(),
+              padding: EdgeInsets.zero,
+              gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                crossAxisCount: 2,
+                mainAxisSpacing: AppSpacing.xl, // Increase spacing for Neumorphic shadows
+                crossAxisSpacing: AppSpacing.xl,
+                mainAxisExtent: 96,
+              ),
+              itemCount: todaysTimetable.length,
+              itemBuilder: (context, i) {
+                final t = todaysTimetable[i];
+                final isMakeup = t['status'] == 'makeup';
+                return TimetableClassCard(
+                  code: t['code'] ?? '',
+                  room: t['room'] ?? 'Room',
+                  time: (t['time'] ?? '').isEmpty ? '—' : t['time']!,
+                  status: _statusFrom(t['status']),
+                  isMakeup: isMakeup,
+                  makeupDate: isMakeup ? t['date'] : null,
+                );
+              },
             ),
-            itemCount: todaysTimetable.length,
-            itemBuilder: (context, i) {
-              final t = todaysTimetable[i];
-              return Container(
-                padding: const EdgeInsets.symmetric(horizontal: AppSpacing.md, vertical: 12),
-                decoration: BoxDecoration(
-                  color: AppColors.bgDashboard,
-                  borderRadius: BorderRadius.circular(AppRadius.lg),
-                  boxShadow: [
-                    BoxShadow(
-                      color: Colors.black.withOpacity(0.25),
-                      blurRadius: 30,
-                      offset: const Offset(14, 14),
-                    ),
-                    const BoxShadow(
-                      color: Colors.white,
-                      blurRadius: 30,
-                      offset: Offset(-14, -14),
-                    ),
-                  ],
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              Text(
-                                (t['code'] ?? '').toUpperCase(),
-                                style: AppTextStyles.headline.copyWith(
-                                  fontWeight: FontWeight.w900,
-                                  fontSize: 15,
-                                  color: Colors.black,
-                                ),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                              const SizedBox(height: 2),
-                              Text(
-                                t['room'] ?? 'Room',
-                                style: AppTextStyles.caption.copyWith(
-                                  color: const Color(0xFF878D96), // Solid equivalent of Primary color @ 0.5 opacity
-                                  fontWeight: FontWeight.w800,
-                                  fontSize: 12,
-                                ),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            ],
-                          ),
-                        ),
-                        const SizedBox(width: 4),
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
-                          decoration: BoxDecoration(
-                            color: AppColors.brandOrangeGlow.withValues(alpha: 0.1),
-                            borderRadius: BorderRadius.circular(4),
-                          ),
-                          child: Text(
-                            t['time'] ?? '-',
-                            style: AppTextStyles.caption.copyWith(
-                              fontWeight: FontWeight.w800,
-                              fontSize: 9,
-                              color: AppColors.brandOrangeGlow,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
-              );
-            },
+        ],
+      ),
+    );
+  }
+}
+
+// ─── Empty Timetable Card ─────────────────────────────────────────────────────
+//  Shown instead of a grid of empty slots when the day has no classes.
+class _EmptyTimetableCard extends StatelessWidget {
+  final IconData icon;
+  final String title;
+  final String subtitle;
+
+  const _EmptyTimetableCard({
+    required this.icon,
+    required this.title,
+    required this.subtitle,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(
+        horizontal: AppSpacing.xxl,
+        vertical: AppSpacing.xxl,
+      ),
+      decoration: BoxDecoration(
+        color: AppColors.bgDashboard,
+        borderRadius: BorderRadius.circular(AppRadius.xl),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withOpacity(0.25),
+            blurRadius: 12,
+            offset: const Offset(14, 14),
+          ),
+          const BoxShadow(
+            color: Colors.white,
+            blurRadius: 12,
+            offset: Offset(-14, -14),
+          ),
+        ],
+      ),
+      child: Column(
+        children: [
+          Container(
+            width: 56,
+            height: 56,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: AppColors.brandOrangeGlow.withValues(alpha: 0.12),
+            ),
+            child: Icon(icon, size: 28, color: AppColors.brandOrangeGlow),
+          ),
+          const SizedBox(height: AppSpacing.md),
+          Text(
+            title,
+            textAlign: TextAlign.center,
+            style: AppTextStyles.headline.copyWith(
+              fontWeight: FontWeight.w800,
+              fontSize: 15,
+              color: Colors.black,
+            ),
+          ),
+          const SizedBox(height: AppSpacing.xs),
+          Text(
+            subtitle,
+            textAlign: TextAlign.center,
+            style: AppTextStyles.caption.copyWith(
+              color: const Color(0xFF878D96),
+              fontWeight: FontWeight.w600,
+              fontSize: 12,
+              height: 1.4,
+            ),
           ),
         ],
       ),
@@ -666,7 +758,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
 // ─── Menu Card ────────────────────────────────────────────────────────────────
 class _MenuCard extends StatefulWidget {
   final dynamic item;
-  const _MenuCard({required this.item});
+  final VoidCallback? onTap;
+  const _MenuCard({required this.item, this.onTap});
 
   @override
   State<_MenuCard> createState() => _MenuCardState();
@@ -688,14 +781,11 @@ class _MenuCardState extends State<_MenuCard> {
         onTapUp: (_) => setState(() => _pressed = false),
         onTapCancel: () => setState(() => _pressed = false),
         onTap: () {
-          final navCtx = navigatorKey.currentContext;
-          if (navCtx != null) {
-            ScaffoldMessenger.of(navCtx).showSnackBar(
-              SnackBar(
-                content: Text('Opening $title...'),
-                duration: const Duration(seconds: 1),
-              ),
-            );
+          final cb = widget.onTap;
+          if (cb != null) {
+            cb();
+          } else {
+            MenuRouter.open(context, title);
           }
         },
         child: AnimatedScale(
@@ -704,29 +794,20 @@ class _MenuCardState extends State<_MenuCard> {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Container(
+              SizedBox(
                 width: 52,
                 height: 52,
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(16),
-                  color: AppColors.bgDashboard,
-                  boxShadow: [
-                    BoxShadow(
-                      color: Colors.black.withOpacity(0.25),
-                      blurRadius: 20,
-                      offset: const Offset(10, 10),
+                child: NeumorphicSurface(
+                  lighting: Theme.of(context).brightness == Brightness.dark
+                      ? NeumorphicLighting.appDark
+                      : NeumorphicLighting.appLight,
+                  child: Center(
+                    child: Icon(
+                      icon,
+                      color: AppColors.textPrimary.withValues(alpha: 0.85),
+                      size: 22,
                     ),
-                    const BoxShadow(
-                      color: Colors.white,
-                      blurRadius: 20,
-                      offset: Offset(-10, -10),
-                    ),
-                  ],
-                ),
-                child: Icon(
-                  icon,
-                  color: AppColors.textPrimary.withValues(alpha: 0.85),
-                  size: 22,
+                  ),
                 ),
               ),
               const SizedBox(height: 4),
@@ -880,12 +961,12 @@ class _CircleButton extends StatelessWidget {
             boxShadow: [
               BoxShadow(
                 color: Colors.black.withOpacity(0.25),
-                blurRadius: 20,
+                blurRadius: 10,
                 offset: const Offset(10, 10),
               ),
               const BoxShadow(
                 color: Colors.white,
-                blurRadius: 20,
+                blurRadius: 10,
                 offset: Offset(-10, -10),
               ),
             ],
@@ -924,12 +1005,12 @@ class _LiquidSearchButton extends StatelessWidget {
           boxShadow: [
             BoxShadow(
               color: Colors.black.withOpacity(0.25),
-              blurRadius: 20,
+              blurRadius: 10,
               offset: const Offset(10, 10),
             ),
             const BoxShadow(
               color: Colors.white,
-              blurRadius: 20,
+              blurRadius: 10,
               offset: Offset(-10, -10),
             ),
           ],

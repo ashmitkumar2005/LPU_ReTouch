@@ -319,7 +319,7 @@ class _LoginScreenState extends State<LoginScreen>
                                     ),
                                     const SizedBox(height: AppSpacing.sm),
                                     // Step 10: subtitle alpha raised from 0.4 → 0.7
-                                    Text('Sign in to continue to LPU Touch',
+                                    Text('Sign in to continue to LPU ReTouch',
                                         style: AppTextStyles.subhead.copyWith(
                                           color: AppColors.textPrimary.withOpacity(0.6),
                                         )),

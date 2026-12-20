@@ -105,7 +105,7 @@ class LpuTouchApp extends StatelessWidget {
       scrollBehavior: const _LenisBehavior(),
       navigatorKey: navigatorKey,
       navigatorObservers: [_dockObserver],
-      title: 'LPU Touch',
+      title: 'LPU ReTouch',
       debugShowCheckedModeBanner: false,
       theme: theme_module.AppTheme.light,
       home: const _SplashRouter(),
@@ -333,6 +333,30 @@ class GlobalLayoutState extends State<GlobalLayout> {
     setState(() => _activeIndex = index);
   }
 
+  /// Switches to a dock tab by index (used by swipe navigation).
+  /// Swipe left = next tab, swipe right = previous tab.
+  Future<void> navigateToIndex(int targetIndex) async {
+    if (targetIndex < 0 || targetIndex > 3) return;
+    if (targetIndex == _activeIndex) return;
+    switch (targetIndex) {
+      case 0:
+        navigateTo(0, const DashboardScreen(), '/dashboard');
+        break;
+      case 1:
+        navigateTo(1, const TimetableScreen(), '/timetable');
+        break;
+      case 2:
+        navigateTo(2, const AttendanceScreen(), '/attendance');
+        break;
+      case 3:
+        final user = await _authService.getUser();
+        if (user != null) {
+          navigateTo(3, ProfileScreen(user: user), '/profile');
+        }
+        break;
+    }
+  }
+
   void navigateTo(int targetIndex, Widget page, String routeName) async {
     // Step 15: Debounce guard — ignore taps < 300ms apart or same tab
     final now = DateTime.now();
@@ -343,29 +367,35 @@ class GlobalLayoutState extends State<GlobalLayout> {
     if (_activeIndex == targetIndex) return;
     _lastTapTime = now;
 
+    final fromIndex = _activeIndex;
     _setActiveIndex(targetIndex);
     await Future.delayed(const Duration(milliseconds: 50));
     navigatorKey.currentState?.pushReplacement(
-        _createRoute(page, targetIndex, routeName));
+        _createRoute(page, targetIndex, routeName,
+            slideFromX: targetIndex > fromIndex ? 1.0 : -1.0));
   }
 
-  PageRouteBuilder _createRoute(Widget page, int targetIndex, String routeName) {
+  PageRouteBuilder _createRoute(Widget page, int targetIndex, String routeName,
+      {double slideFromX = 1.0}) {
     return PageRouteBuilder(
       settings: RouteSettings(name: routeName),
       pageBuilder: (context, animation, secondaryAnimation) => page,
       transitionDuration: AppDurations.medium,
       reverseTransitionDuration: AppDurations.medium,
       transitionsBuilder: (context, animation, secondaryAnimation, child) {
-        final fadeTween =
-            Tween<double>(begin: 0.0, end: 1.0)
-                .chain(CurveTween(curve: Curves.easeOutCubic));
-        final scaleTween =
-            Tween<double>(begin: 0.97, end: 1.0)
-                .chain(CurveTween(curve: Curves.easeOutCubic));
-        return FadeTransition(
-          opacity: animation.drive(fadeTween),
-          child: ScaleTransition(
-            scale: animation.drive(scaleTween),
+        // Visible horizontal slide: entering page travels in from the side
+        // it came from (right when moving forwards, left when going back),
+        // with a gentle fade so it doesn't feel harsh at the edges.
+        final slideTween = Tween<Offset>(
+          begin: Offset(slideFromX, 0),
+          end: Offset.zero,
+        ).chain(CurveTween(curve: Curves.easeOutCubic));
+        final fadeTween = Tween<double>(begin: 0.4, end: 1.0)
+            .chain(CurveTween(curve: Curves.easeOutCubic));
+        return SlideTransition(
+          position: animation.drive(slideTween),
+          child: FadeTransition(
+            opacity: animation.drive(fadeTween),
             child: child,
           ),
         );
@@ -433,11 +463,13 @@ class GlobalLayoutState extends State<GlobalLayout> {
                                   ),
                                   child: ClipRRect(
                                     borderRadius: BorderRadius.circular(36),
-                                    child: BackdropFilter(
-                                      filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
-                                      child: Container(
+                                    // No BackdropFilter here: a live blur behind the
+                                    // scrolling dashboard forces an offscreen render
+                                    // of everything beneath the dock on every frame.
+                                    // A slightly more opaque fill reads the same.
+                                    child: Container(
                                         decoration: BoxDecoration(
-                                          color: Colors.black.withValues(alpha: 0.4),
+                                          color: Colors.black.withValues(alpha: 0.62),
                                           border: Border.all(
                                             color: Colors.white.withValues(alpha: 0.15),
                                             width: 1.0,
@@ -469,7 +501,6 @@ class GlobalLayoutState extends State<GlobalLayout> {
                                           ],
                                         ),
                                       ),
-                                    ),
                                   ),
                                 ),
                               ),
@@ -644,6 +675,109 @@ class _DockIcon extends StatelessWidget {
             size: 26,
           ),
         ),
+      ),
+    );
+  }
+}
+
+
+/// Horizontal swipe-to-switch-tabs for the four main (dock) screens.
+///
+/// Wrap a tab screen's [Scaffold] with this and pass its tab [index]:
+/// the page follows the finger while dragging (clamped), and on release a
+/// qualifying fling navigates (left = next tab, right = previous tab) while
+/// the incoming page slides in from that side. Short drags snap back.
+/// Horizontal scrollables inside (day selector, tab bars) still win the
+/// gesture arena for their own drags.
+class TabSwipeArea extends StatefulWidget {
+  final Widget child;
+  final int index;
+
+  const TabSwipeArea({super.key, required this.child, required this.index});
+
+  @override
+  State<TabSwipeArea> createState() => _TabSwipeAreaState();
+}
+
+class _TabSwipeAreaState extends State<TabSwipeArea>
+    with SingleTickerProviderStateMixin {
+  static const double _maxDrag = 180.0;
+  static const double _flingVelocity = 300.0;
+
+  double _drag = 0;
+  double _snapFrom = 0;
+  late final AnimationController _snapCtrl;
+
+  @override
+  void initState() {
+    super.initState();
+    _snapCtrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 200),
+    )..addListener(() {
+        if (_snapCtrl.isAnimating && mounted) {
+          setState(() => _drag = _snapFrom * (1 - _snapCtrl.value));
+        }
+      });
+  }
+
+  @override
+  void dispose() {
+    _snapCtrl.dispose();
+    super.dispose();
+  }
+
+  void _snapBack() {
+    if (_drag == 0) return;
+    _snapFrom = _drag;
+    _snapCtrl.forward(from: 0);
+  }
+
+  void _onDragUpdate(DragUpdateDetails details) {
+    _snapCtrl.stop();
+    var next = _drag + details.delta.dx;
+    if (next > _maxDrag) next = _maxDrag;
+    if (next < -_maxDrag) next = -_maxDrag;
+    if (next != _drag) setState(() => _drag = next);
+  }
+
+  void _onDragEnd(DragEndDetails details) {
+    final velocity = details.primaryVelocity ?? 0;
+    final layout = GlobalLayout.of(context);
+    if (layout == null) {
+      _snapBack();
+      return;
+    }
+    var navigated = false;
+    if (velocity < -_flingVelocity && widget.index < 3) {
+      layout.navigateToIndex(widget.index + 1);
+      navigated = true;
+    } else if (velocity > _flingVelocity && widget.index > 0) {
+      layout.navigateToIndex(widget.index - 1);
+      navigated = true;
+    }
+    if (navigated) {
+      // Keep the drag offset during the route slide-in so the swipe looks
+      // continuous; if navigation was debounced/no-opped we are still
+      // mounted afterwards and snap back.
+      Future.delayed(const Duration(milliseconds: 450), () {
+        if (mounted) _snapBack();
+      });
+    } else {
+      _snapBack();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      behavior: HitTestBehavior.translucent,
+      onHorizontalDragUpdate: _onDragUpdate,
+      onHorizontalDragEnd: _onDragEnd,
+      onHorizontalDragCancel: _snapBack,
+      child: Transform.translate(
+        offset: Offset(_drag, 0),
+        child: widget.child,
       ),
     );
   }

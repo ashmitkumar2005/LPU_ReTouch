@@ -4,6 +4,8 @@ import '../services/auth_service.dart';
 import '../core/theme/design_tokens.dart';
 import '../widgets/shimmer_loading.dart';
 import '../services/notification_service.dart';
+import '../widgets/message_body.dart';
+import 'message_history_screen.dart';
 
 class MessagesScreen extends StatefulWidget {
   const MessagesScreen({super.key});
@@ -28,9 +30,9 @@ class _MessagesScreenState extends State<MessagesScreen> {
     _loadMessages();
   }
 
-  Future<void> _loadMessages() async {
+  Future<void> _loadMessages({bool forceRefresh = false}) async {
     try {
-      final msgs = await _authService.fetchMyMessages();
+      final msgs = await _authService.fetchMyMessages(forceRefresh: forceRefresh);
       if (mounted) {
         setState(() {
           _allMessages = msgs ?? [];
@@ -59,13 +61,6 @@ class _MessagesScreenState extends State<MessagesScreen> {
       _currentLimit = (_currentLimit + _pageSize).clamp(0, _allMessages!.length);
       _messages = _allMessages!.take(_currentLimit).toList();
     });
-  }
-
-  String _stripHtml(String htmlString) {
-    if (htmlString.isEmpty) return '';
-    // Basic regex to strip HTML tags, same as old APK stripHtml() concept
-    final stripped = htmlString.replaceAll(RegExp(r'<[^>]*>|&[^;]+;'), ' ');
-    return stripped.trim().replaceAll(RegExp(r'\s{2,}'), ' '); // reduce multiple spaces
   }
 
   @override
@@ -141,10 +136,12 @@ class _MessagesScreenState extends State<MessagesScreen> {
                         ),
                       ),
                     )
-                  : ListView.builder(
+                  : RefreshIndicator(
+                      onRefresh: () => _loadMessages(forceRefresh: true),
+                      child: ListView.builder(
                       padding: const EdgeInsets.symmetric(
                           horizontal: 20, vertical: 16),
-                      physics: const BouncingScrollPhysics(),
+                      physics: const AlwaysScrollableScrollPhysics(parent: BouncingScrollPhysics()),
                       itemCount: _messages.length + (_currentLimit < (_allMessages?.length ?? 0) ? 1 : 0),
                       itemBuilder: (context, index) {
                         if (index == _messages.length) {
@@ -170,10 +167,24 @@ class _MessagesScreenState extends State<MessagesScreen> {
 
                         return _MessageCard(
                           message: _messages[index],
-                          stripHtml: _stripHtml,
+                          onOpenHistory: () {
+                            final m = _messages[index];
+                            final subject = (m['Subject'] ?? '').toString();
+                            final detail = (m['Detail'] ?? m['Announcement'] ?? '').toString();
+                            Navigator.push(
+                              context,
+                              MaterialPageRoute(
+                                builder: (_) => MessageHistoryScreen(
+                                  subject: subject,
+                                  description: detail,
+                                ),
+                              ),
+                            );
+                          },
                         );
                       },
                     ),
+                  ),
             ),
           ],
         ),
@@ -184,9 +195,9 @@ class _MessagesScreenState extends State<MessagesScreen> {
 
 class _MessageCard extends StatefulWidget {
   final Map<String, dynamic> message;
-  final String Function(String) stripHtml;
+  final VoidCallback? onOpenHistory;
 
-  const _MessageCard({required this.message, required this.stripHtml});
+  const _MessageCard({required this.message, this.onOpenHistory});
 
   @override
   State<_MessageCard> createState() => _MessageCardState();
@@ -195,24 +206,65 @@ class _MessageCard extends StatefulWidget {
 class _MessageCardState extends State<_MessageCard> {
   bool _expanded = false;
 
+  /// UMS message payloads are not consistent about which key carries the author
+  /// or the timestamp, so probe the known candidates in order of preference.
+  String _pick(List<String> keys) {
+    for (final k in keys) {
+      final v = widget.message[k];
+      if (v != null && v.toString().trim().isNotEmpty) {
+        return v.toString().trim();
+      }
+    }
+    return '';
+  }
+
+  Widget _metaItem(IconData icon, String text) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(icon, size: 13, color: AppColors.textTertiary),
+        const SizedBox(width: 4),
+        Text(
+          text,
+          style: const TextStyle(
+            fontFamily: 'SF Pro Text',
+            fontSize: 11.5,
+            fontWeight: FontWeight.w600,
+            color: AppColors.textTertiary,
+          ),
+        ),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    final subject = widget.message['Subject'] ?? 'No Subject';
-    final date = widget.message['Date'] ?? '';
-    final rawDetail = widget.message['Detail'] ?? widget.message['Body'] ?? '';
-    final shortDesc = widget.stripHtml(rawDetail);
+    final subjectRaw = _pick(['Subject']);
+    final subject = subjectRaw.isEmpty ? 'No Subject' : subjectRaw;
+    final rawBody = _pick(['Detail', 'Body']);
 
-    // Limit short desc to 100 chars
-    final previewText = shortDesc.length > 100
-        ? '${shortDesc.substring(0, 100)}...'
-        : shortDesc;
+    // "who wrote it" / "when" — whichever keys this payload actually carries.
+    final sender = _pick([
+      'From',
+      'SenderName',
+      'Sender',
+      'UploadedBy',
+      'PostedBy',
+      'CreatedBy',
+      'EntryBy',
+      'FacultyName',
+    ]);
+    final when = _pick([
+      'Date',
+      'EntryDate',
+      'MessageDate',
+      'CreatedOn',
+      'SentDate',
+    ]);
+    final hasMeta = sender.isNotEmpty || when.isNotEmpty;
 
     return GestureDetector(
-      onTap: () {
-        setState(() {
-          _expanded = !_expanded;
-        });
-      },
+      onTap: () => setState(() => _expanded = !_expanded),
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 300),
         curve: Curves.easeInOutBack,
@@ -237,60 +289,92 @@ class _MessageCardState extends State<_MessageCard> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Expanded(
-                  child: Text(
-                    subject,
-                    style: const TextStyle(
-                      fontFamily: 'SF Pro Display',
-                      fontSize: 16,
-                      fontWeight: FontWeight.w700,
-                      color: AppColors.textPrimary,
-                      height: 1.3,
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                Text(
-                  date,
-                  style: TextStyle(
-                    fontFamily: 'SF Pro Text',
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600,
-                    color: AppColors.textPrimary.withOpacity(0.5),
-                  ),
-                ),
-              ],
+            // ── Subject (also linkified: subjects often carry a date) ──────
+            MessageBody(
+              html: subject,
+              baseStyle: const TextStyle(
+                fontFamily: 'SF Pro Display',
+                fontSize: 16,
+                fontWeight: FontWeight.w700,
+                color: AppColors.textPrimary,
+                height: 1.3,
+              ),
             ),
+
+            // ── Author + timestamp ────────────────────────────────────────
+            if (hasMeta) ...[
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 12,
+                runSpacing: 4,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  if (sender.isNotEmpty)
+                    _metaItem(Icons.person_outline_rounded, sender),
+                  if (when.isNotEmpty) _metaItem(Icons.schedule_rounded, when),
+                ],
+              ),
+            ],
+
             const SizedBox(height: 10),
+
+            // ── Body: preview → full, with links tappable ─────────────────
             AnimatedCrossFade(
               duration: const Duration(milliseconds: 200),
               crossFadeState: _expanded
                   ? CrossFadeState.showSecond
                   : CrossFadeState.showFirst,
-              firstChild: Text(
-                previewText,
-                style: const TextStyle(
-                  fontFamily: 'SF Pro Text',
-                  fontSize: 14,
-                  fontWeight: FontWeight.w400,
-                  color: AppColors.textTertiary,
-                  height: 1.5,
+              firstChild: IgnorePointer(
+                ignoring: _expanded,
+                child: MessageBody(
+                  html: rawBody,
+                  maxLines: 3,
+                  baseStyle: const TextStyle(
+                    fontFamily: 'SF Pro Text',
+                    fontSize: 14,
+                    fontWeight: FontWeight.w400,
+                    color: AppColors.textTertiary,
+                    height: 1.5,
+                  ),
                 ),
               ),
-              secondChild: Text(
-                shortDesc, // Full stripped text
-                style: const TextStyle(
-                  fontFamily: 'SF Pro Text',
-                  fontSize: 14,
-                  fontWeight: FontWeight.w500,
-                  color: AppColors.textSecondary,
-                  height: 1.6,
+              secondChild: IgnorePointer(
+                ignoring: !_expanded,
+                child: MessageBody(
+                  html: rawBody,
+                  baseStyle: const TextStyle(
+                    fontFamily: 'SF Pro Text',
+                    fontSize: 14,
+                    fontWeight: FontWeight.w500,
+                    color: AppColors.textSecondary,
+                    height: 1.6,
+                  ),
                 ),
               ),
             ),
+
+            if (rawBody.isNotEmpty) ...[
+              const SizedBox(height: 10),
+              Text(
+                _expanded ? 'Tap to collapse' : 'Tap to read more',
+                style: const TextStyle(
+                  fontFamily: 'SF Pro Text',
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                  color: AppColors.linkOrange,
+                ),
+              ),
+            ],
+            if (_expanded && widget.onOpenHistory != null)
+              Align(
+                alignment: Alignment.centerLeft,
+                child: TextButton.icon(
+                  onPressed: widget.onOpenHistory,
+                  icon: const Icon(Icons.history_rounded, size: 16),
+                  label: const Text('View message history'),
+                  style: TextButton.styleFrom(foregroundColor: AppColors.primaryBlue),
+                ),
+              ),
           ],
         ),
       ),

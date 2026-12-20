@@ -1,0 +1,267 @@
+import 'dart:convert';
+
+import '../models/announcement_models.dart';
+import '../models/attendance_models.dart';
+import '../models/message_models.dart';
+import '../models/model_utils.dart';
+import '../models/timetable_models.dart';
+import 'api_client.dart';
+import 'auth_service.dart';
+import 'cache_service.dart';
+
+/// Phase A student APIs — attendance, attendance detail, rectification,
+/// timetable, make-up classes, announcements and messages.
+///
+/// Every call goes through [ApiClient] so path-parameter order, timeouts,
+/// retries, non-JSON handling, QuitApp logout and the session interceptor are
+/// shared. Results are cached per user in Hive (raw JSON is cached and
+/// re-parsed through the tolerant models on every read).
+class StudentService {
+  StudentService._();
+  static final StudentService _instance = StudentService._();
+  factory StudentService() => _instance;
+
+  final ApiClient _api = ApiClient();
+  final CacheService _cache = CacheService();
+
+  // ── Cache helper ──────────────────────────────────────────────────────────
+
+  /// Caches the raw JSON list produced by [fetchRaw] under a per-user key and
+  /// parses it with [parse] on both fresh and cached reads.
+  Future<T> _cachedList<T>(
+    String name,
+    Duration ttl,
+    Future<List<Map<String, dynamic>>> Function() fetchRaw,
+    T Function(List<Map<String, dynamic>> rows) parse, {
+    bool forceRefresh = false,
+  }) async {
+    final key = await _api.cacheKey(name);
+    if (!forceRefresh) {
+      final hit = await _cache.get(key);
+      if (hit != null) {
+        return parse(asMapList(hit));
+      }
+    }
+    final fresh = await fetchRaw();
+    await _cache.set(key, fresh, ttl: ttl);
+    return parse(fresh);
+  }
+
+  // ── Attendance ────────────────────────────────────────────────────────────
+
+  /// `GET /StudentAttendanceForServiceNew/{userId}/{token}/{deviceId}`
+  Future<List<AttendanceCourse>> fetchAttendanceCourses({
+    bool forceRefresh = false,
+  }) async {
+    return _cachedList(
+      'attendance_courses',
+      CacheService.attendanceTTL,
+      () async {
+        final data = await _api.get('/StudentAttendanceForServiceNew',
+            order: ParamOrder.userIdTokenDeviceId);
+        return cleanRows(data);
+      },
+      (rows) => rows.map(AttendanceCourse.fromJson).toList(),
+      forceRefresh: forceRefresh,
+    );
+  }
+
+  /// `GET /StudentAttendanceDetailForService/{userId}/{token}/{deviceId}/{courseCode}`
+  Future<List<AttendanceDetailEntry>> fetchAttendanceDetail(
+    String courseCode, {
+    bool forceRefresh = false,
+  }) async {
+    return _cachedList(
+      'attendance_detail_$courseCode',
+      CacheService.attendanceTTL,
+      () async {
+        final data = await _api.get(
+          '/StudentAttendanceDetailForService',
+          order: ParamOrder.userIdTokenDeviceIdCourseCode,
+          courseCode: courseCode,
+        );
+        return cleanRows(data);
+      },
+      (rows) => rows.map(AttendanceDetailEntry.fromJson).toList(),
+      forceRefresh: forceRefresh,
+    );
+  }
+
+  // ── Attendance rectification (token/deviceId/userId order) ────────────────
+
+  /// `GET /CheckLeaveAuthorityExists/{token}/{deviceId}/{userId}` → bool.
+  Future<bool> checkAttendanceRectificationAuthority() async {
+    final data = await _api.get('/CheckLeaveAuthorityExists',
+        order: ParamOrder.tokenDeviceIdUserId);
+    final map = asMap(data);
+    if (map == null) return false;
+    return asString(map['ReturnValue']).toLowerCase() == 'true';
+  }
+
+  /// `GET /GetAttendanceRectificationReasons/{token}/{deviceId}/{userId}`.
+  Future<List<RectificationReason>> fetchRectificationReasons() async {
+    final data = await _api.get('/GetAttendanceRectificationReasons',
+        order: ParamOrder.tokenDeviceIdUserId);
+    return cleanRows(data).map(RectificationReason.fromJson).toList();
+  }
+
+  /// `GET /GetMyAttendanceRectificationRequest/{token}/{deviceId}/{userId}`.
+  Future<List<RectificationRequest>> fetchRectificationRequests() async {
+    final data = await _api.get('/GetMyAttendanceRectificationRequest',
+        order: ParamOrder.tokenDeviceIdUserId);
+    return cleanRows(data).map(RectificationRequest.fromJson).toList();
+  }
+
+  /// `POST /SaveAttendanceRectification`
+  /// body `{AccessToken, deviceId, EmpCode, Type, RectificationDate,
+  /// ReasonId, Remarks, TimeIn, TimeOut}` (official wrapper sends JSON text).
+  ///
+  /// Returns `SaveAttendanceRectificationResult.ReturnValue` (>= 2 = success).
+  Future<int> saveAttendanceRectification({
+    required String rectificationDate,
+    required String inTime,
+    required String outTime,
+    required String remarks,
+    required String reasonId,
+    String type = 'S',
+  }) async {
+    final body = {
+      'AccessToken': await _api.token,
+      'deviceId': await _api.deviceId,
+      'EmpCode': await _api.userId,
+      'Type': type,
+      'RectificationDate': rectificationDate,
+      'ReasonId': reasonId,
+      'Remarks': remarks,
+      'TimeIn': inTime,
+      'TimeOut': outTime,
+    };
+    final data = await _api.post('/SaveAttendanceRectification',
+        data: jsonEncode(body), order: ParamOrder.none);
+    final root = asMap(data);
+    final result = asMap(root?['SaveAttendanceRectificationResult']);
+    return asInt(result?['ReturnValue']) ?? 0;
+  }
+
+  /// `GET /GetCurrentDateTime` → raw `ReturnValue` (server clock used to
+  /// anchor rectification dates, matching the official attendance flow).
+  Future<String?> fetchServerDateTime() async {
+    final data = await _api.get('/GetCurrentDateTime', order: ParamOrder.none);
+    final map = asMap(data);
+    return map == null ? null : asString(map['ReturnValue']);
+  }
+
+  // ── Timetable & make-up adjustments ───────────────────────────────────────
+
+  /// `GET /StudentTimeTableForService/{userId}/{token}/{deviceId}`
+  /// Returns raw rows including the placeholder row; use [TimetableEntry.tryFromJson]
+  /// or the shared parser to filter it out.
+  Future<List<Map<String, dynamic>>> fetchTimetableRows({
+    bool forceRefresh = false,
+  }) async {
+    return _cachedList(
+      'timetable',
+      CacheService.timetableTTL,
+      () async {
+        final data = await _api.get('/StudentTimeTableForService',
+            order: ParamOrder.userIdTokenDeviceId);
+        return asMapList(data);
+      },
+      (rows) => rows,
+      forceRefresh: forceRefresh,
+    );
+  }
+
+  /// `GET /GetMakeupandAdjustmentforStudents/{token}/{deviceId}/{userId}`
+  Future<List<MakeupClass>> fetchMakeups({
+    bool forceRefresh = false,
+  }) async {
+    return _cachedList(
+      'makeups',
+      CacheService.timetableTTL,
+      () async {
+        final data = await _api.get('/GetMakeupandAdjustmentforStudents',
+            order: ParamOrder.tokenDeviceIdUserId);
+        return cleanRows(data);
+      },
+      (rows) => rows.map(MakeupClass.fromJson).toList(),
+      forceRefresh: forceRefresh,
+    );
+  }
+
+  // ── Announcements ─────────────────────────────────────────────────────────
+
+  /// `GET /GetAnnouncementsForServiceNew/{userId}/{token}/{deviceId}/S`
+  Future<List<Announcement>> fetchAnnouncements({
+    bool forceRefresh = false,
+  }) async {
+    return _cachedList(
+      'announcements',
+      CacheService.announcementsTTL,
+      () async {
+        final data = await _api.get('/GetAnnouncementsForServiceNew',
+            order: ParamOrder.userIdTokenDeviceId, suffix: '/S');
+        return cleanRows(data);
+      },
+      (rows) => rows.map(Announcement.fromJson).toList(),
+      forceRefresh: forceRefresh,
+    );
+  }
+
+  /// `GET mobileapi.lpu.in/api/Announcement/GetAnnouncementDetails?AId=&tbl=`
+  /// with the JWT bearer token from `createToken`.
+  Future<AnnouncementDetails?> fetchAnnouncementDetails(
+      String aId, String tbl) async {
+    final bearer = await AuthService().fetchBearerToken();
+    if (bearer == null) return null;
+    final data = await _api.get(
+      '${ApiConfig.mobileBase}/api/Announcement/GetAnnouncementDetails',
+      order: ParamOrder.none,
+      queryParameters: {'AId': aId, 'tbl': tbl},
+      headers: {'Authorization': 'Bearer $bearer'},
+    );
+    final map = asMap(data);
+    return map == null ? null : AnnouncementDetails.fromJson(map);
+  }
+
+  // ── Messages ──────────────────────────────────────────────────────────────
+
+  /// `GET /StudentMyMessagesForService/{userId}/{token}/{deviceId}`
+  Future<List<MessageItem>> fetchMessages({
+    bool forceRefresh = false,
+  }) async {
+    return _cachedList(
+      'messages',
+      CacheService.messagesTTL,
+      () async {
+        final data = await _api.get('/StudentMyMessagesForService',
+            order: ParamOrder.userIdTokenDeviceId);
+        return cleanRows(data);
+      },
+      (rows) => rows.map(MessageItem.fromJson).toList(),
+      forceRefresh: forceRefresh,
+    );
+  }
+
+  /// `POST /GetMyMessagesHistory` body
+  /// `{AccessToken, deviceId, LoginName, Subject, Description}` — response
+  /// `{GetMyMessagesHistoryResult: [...]}`.
+  Future<List<MessageHistoryItem>> fetchMessageHistory({
+    required String subject,
+    String description = '',
+  }) async {
+    final body = {
+      'AccessToken': await _api.token,
+      'deviceId': await _api.deviceId,
+      'LoginName': await _api.userId,
+      'Subject': subject,
+      'Description': description,
+    };
+    final data = await _api.post('/GetMyMessagesHistory',
+        data: body, order: ParamOrder.none);
+    final root = asMap(data);
+    if (root == null) return const [];
+    final list = asMapList(root['GetMyMessagesHistoryResult']);
+    return list.map(MessageHistoryItem.fromJson).toList();
+  }
+}
