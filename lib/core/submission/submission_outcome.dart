@@ -94,26 +94,108 @@ final RegExp _successPhrase = RegExp(
   caseSensitive: false,
 );
 
-/// Extracts a short, student-safe scalar message from a server response.
-String? _safeServerMessage(dynamic value) {
-  if (value is! String && value is! num) return null;
-  final text = value.toString().trim();
-  if (text.isEmpty || text.length > 160) return null;
-  if (text.startsWith('{') || text.startsWith('[')) return null;
+final RegExp _technicalToken = RegExp(
+  r'\b[A-Za-z_]*(?:Exception|Error)\b',
+  caseSensitive: false,
+);
+
+final RegExp _sensitiveLabel = RegExp(
+  r'(?:^|[^A-Za-z])(?:otp|one[- ]time\s*(?:password|code|pin)|token|access[_\s-]?token|refresh[_\s-]?token|bearer|authorization|password|passwd|secret|reg(?:istration)?\s*(?:no|number|num|id)?|regno|roll\s*no|enrollment|student\s*(?:id|no|number|name)?|user\s*(?:id|name)?|login\s*name|mobile|phone|device\s*id|xml|payload|raw|credit\s*card|cvv)(?![A-Za-z])',
+  caseSensitive: false,
+);
+
+final RegExp _emailPattern =
+    RegExp(r'[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}');
+
+final RegExp _urlPattern = RegExp(
+  r'(?:https?://|www\.)',
+  caseSensitive: false,
+);
+
+final RegExp _longDigitRun = RegExp(r'\d{6,}');
+
+final RegExp _phoneLikePattern = RegExp(r'\d{3,}[\s().-]+\d{3,}[\s().-]+\d{2,}');
+
+final RegExp _mixedTokenPattern =
+    RegExp(r'\b(?=[A-Za-z0-9]*\d)[A-Za-z0-9]{8,}\b');
+
+final RegExp _longOpaqueToken = RegExp(r'[A-Za-z0-9+/_-]{20,}');
+
+/// Returns true only for short, single-line, student-safe validation text.
+///
+/// Arbitrary server text is never trusted: structured payloads, URLs, emails,
+/// long digit/OTP runs, phone-like strings, sensitive field labels, opaque
+/// tokens and technical exception diagnostics are rejected so callers fall
+/// back to their locally controlled message.
+bool _isSafeServerText(String text) {
+  if (text.isEmpty || text.length > 160) return false;
+  if (text.codeUnits.any((unit) => unit < 0x20 || unit == 0x7f)) return false;
+  if (text.startsWith('{') || text.startsWith('[')) return false;
+  if (text.contains('<') ||
+      text.contains('>') ||
+      text.contains('=') ||
+      text.contains('&')) {
+    return false;
+  }
   final lower = text.toLowerCase();
   const technical = [
     'dioexception',
     'socketexception',
     'stacktrace',
+    'stack trace',
     'exception',
     'null check',
     'type cast',
     'nosuchmethod',
     'flutter',
     'error:',
+    'traceback',
+    'base64',
+    'handshake',
+    'certificate',
+    'http/',
+    'statuscode',
+    'status code',
+    'xml',
+    'payload',
   ];
-  if (technical.any(lower.contains)) return null;
+  if (technical.any(lower.contains)) return false;
+  if (_technicalToken.hasMatch(text)) return false;
+  if (_sensitiveLabel.hasMatch(lower)) return false;
+  if (_emailPattern.hasMatch(text)) return false;
+  if (_urlPattern.hasMatch(text)) return false;
+  if (_longDigitRun.hasMatch(text)) return false;
+  if (_phoneLikePattern.hasMatch(text)) return false;
+  if (_mixedTokenPattern.hasMatch(text)) return false;
+  if (_longOpaqueToken.hasMatch(text)) return false;
+  return true;
+}
+
+/// Extracts a short, student-safe scalar validation message from a server
+/// response. Returns null for anything that cannot be shown safely.
+String? _safeServerMessage(dynamic value) {
+  if (value is! String && value is! num) return null;
+  final text = value.toString().trim();
+  if (!_isSafeServerText(text)) return null;
   return text;
+}
+
+String? _safeStatusDetail(Map<dynamic, dynamic> map, dynamic statusValue) {
+  final fromField = _safeServerMessage(_messageField(map));
+  if (fromField != null) return fromField;
+  if (statusValue is String) {
+    final text = statusValue.trim();
+    final token = text.toLowerCase();
+    if (token.isEmpty ||
+        token == 'false' ||
+        token == '0' ||
+        token == 'no' ||
+        _failureTokens.contains(token)) {
+      return null;
+    }
+    return _safeServerMessage(text);
+  }
+  return null;
 }
 
 String? _messageField(Map<dynamic, dynamic> map) {
@@ -165,8 +247,7 @@ String? _messageField(Map<dynamic, dynamic> map) {
       if (_failureTokens.contains(token) || _failurePhrase.hasMatch(text)) {
         return (
           failed: true,
-          message: _safeServerMessage(_messageField(map)) ??
-              _safeServerMessage(value)
+          message: _safeStatusDetail(map, value),
         );
       }
     }
@@ -189,8 +270,7 @@ String? _messageField(Map<dynamic, dynamic> map) {
           _failurePhrase.hasMatch(value)) {
         return (
           failed: true,
-          message: _safeServerMessage(_messageField(map)) ??
-              _safeServerMessage(value)
+          message: _safeStatusDetail(map, value),
         );
       }
     }
@@ -292,6 +372,47 @@ SubmissionOutcome classifySubmissionResponse(
   return SubmissionOutcome.uncertain(uncertainMessage);
 }
 
+/// Classifies the documented quick-quiz result pair
+/// `{ReturnValue, ReturnValue2}` without inventing value semantics.
+///
+/// Only explicit success/failure markers are accepted; a missing/empty pair,
+/// a message-only `ReturnValue2` or otherwise unknown text stays uncertain.
+/// The second value is treated as a potential server validation/diagnostic
+/// message and therefore passes through the same sanitizer as other bodies;
+/// sensitive or technical text falls back to the caller's local message.
+SubmissionOutcome classifyQuizSubmissionResponse({
+  required String returnValue,
+  required String returnValue2,
+  required String successMessage,
+  required String rejectionFallback,
+  required String uncertainMessage,
+}) {
+  final rv = returnValue.trim();
+  final rv2 = returnValue2.trim();
+  final rvLower = rv.toLowerCase();
+  final safeDetail = _safeServerMessage(rv2);
+
+  // Confirmed failure markers in either documented field reject the stage.
+  if (rv.isNotEmpty &&
+      (_failureTokens.contains(rvLower) || _failurePhrase.hasMatch(rv))) {
+    return SubmissionOutcome.confirmedRejection(
+      safeDetail ?? rejectionFallback,
+    );
+  }
+  if (rv2.isNotEmpty && _failurePhrase.hasMatch(rv2)) {
+    return SubmissionOutcome.confirmedRejection(
+      safeDetail ?? rejectionFallback,
+    );
+  }
+
+  // Success requires an explicit marker in ReturnValue; arbitrary/unknown
+  // text, message-only ReturnValue2 and empty values stay uncertain.
+  if (_successTokens.contains(rvLower) || _successPhrase.hasMatch(rv)) {
+    return SubmissionOutcome.confirmedSuccess(successMessage);
+  }
+  return SubmissionOutcome.uncertain(uncertainMessage);
+}
+
 String? _failureMessageFromBody(dynamic body) {
   if (body is Map) {
     final failure = _failureInfo(body);
@@ -335,6 +456,14 @@ SubmissionOutcome classifySubmissionError(
       case ApiFailureKind.http:
         final status = error.statusCode;
         if (status != null && status >= 400 && status < 500) {
+          // 408/409 are ambiguous without documented endpoint evidence that
+          // proves rejection: the server may already have processed the
+          // mutation (timeout after receipt, conflict/duplicate processing).
+          // Keep them uncertain so callers never auto-retry or imply failure
+          // of a request that may have succeeded.
+          if (status == 408 || status == 409) {
+            return SubmissionOutcome.uncertain(uncertainMessage);
+          }
           final bodyMessage = _failureMessageFromBody(error.body);
           return SubmissionOutcome.confirmedRejection(
             bodyMessage ?? rejectionFallback,

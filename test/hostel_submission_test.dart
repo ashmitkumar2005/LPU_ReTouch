@@ -1097,4 +1097,89 @@ void main() {
       }
     });
   });
+
+  group('E. foundation corrections regression', () {
+    testWidgets('36. HTTP 409 on leave submission is uncertain, not rejection',
+        (tester) async {
+      await pumpHostel(tester);
+      await prepareLeaveForm(tester);
+      transport.handler = (options) {
+        if (options.uri.path.contains('/api/HL/InsertLeaveApplication')) {
+          return Future<ResponseBody>.value(
+            _jsonBody({'message': 'Conflict'}, status: 409),
+          );
+        }
+        return _defaultHandler(options);
+      };
+
+      await ensureVisibleAndSettle(tester, submitButtonFinder());
+      await tester.tap(submitButtonFinder());
+      await tester.pumpAndSettle();
+
+      expect(countOf('InsertLeaveApplication'), 1);
+      expect(find.text(_leaveUncertain), findsWidgets);
+      expect(find.textContaining('rejected the leave application'), findsNothing);
+      expect(textOfHint(tester, 'Reason'), 'Synthetic family visit');
+    });
+
+    testWidgets('37. HTTP 408 on leave submission is uncertain and not retried',
+        (tester) async {
+      await pumpHostel(tester);
+      await prepareLeaveForm(tester);
+      transport.handler = (options) {
+        if (options.uri.path.contains('/api/HL/InsertLeaveApplication')) {
+          return Future<ResponseBody>.value(
+            _jsonBody({'message': 'Request Timeout'}, status: 408),
+          );
+        }
+        return _defaultHandler(options);
+      };
+
+      await ensureVisibleAndSettle(tester, submitButtonFinder());
+      await tester.tap(submitButtonFinder());
+      await tester.pumpAndSettle();
+
+      expect(countOf('InsertLeaveApplication'), 1);
+      expect(find.text(_leaveUncertain), findsWidgets);
+      expect(find.textContaining('Request Timeout'), findsNothing);
+      await tester.pump(const Duration(seconds: 2));
+      expect(countOf('InsertLeaveApplication'), 1);
+    });
+
+    testWidgets('38. sensitive rejection text falls back to local message',
+        (tester) async {
+      await pumpHostel(tester);
+      await prepareLeaveForm(tester);
+      const sensitive =
+          'OTP 654321 token=SYN-TOKEN RegNo 12345678 phone 9876543210';
+      transport.handler = (options) {
+        if (options.uri.path.contains('/api/HL/InsertLeaveApplication')) {
+          return Future<ResponseBody>.value(
+            _jsonBody({
+              'status': 'error',
+              'message': sensitive,
+            }, status: 400),
+          );
+        }
+        return _defaultHandler(options);
+      };
+
+      await ensureVisibleAndSettle(tester, submitButtonFinder());
+      await tester.tap(submitButtonFinder());
+      await tester.pumpAndSettle();
+
+      expect(countOf('InsertLeaveApplication'), 1);
+      expect(
+        find.text(
+          'The server rejected the leave application. Please check your entries and try again.',
+        ),
+        findsWidgets,
+      );
+      expect(find.textContaining('OTP 654321'), findsNothing);
+      expect(find.textContaining('SYN-TOKEN'), findsNothing);
+      expect(find.textContaining('12345678'), findsNothing);
+      expect(find.textContaining('9876543210'), findsNothing);
+      expect(textOfHint(tester, 'Reason'), 'Synthetic family visit');
+    });
+  });
 }

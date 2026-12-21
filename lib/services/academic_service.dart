@@ -336,6 +336,34 @@ class AcademicService {
     return b.toString();
   }
 
+  /// The quick-quiz result fields are documented as scalars. Map/list values
+  /// are malformed for these fields and must not be flattened into strings
+  /// that could later look like a success token.
+  static String _quizResultScalar(dynamic value) {
+    if (value is String) return value.trim();
+    if (value is num || value is bool) return value.toString();
+    return '';
+  }
+
+  /// Resolves the credentials embedded in quiz submission bodies before any
+  /// mutation is dispatched. Missing credentials must fail pre-dispatch so
+  /// the UI never sends a quiz request with empty auth fields or treats it as
+  /// a confirmed rejection/uncertain in-flight mutation.
+  Future<({String userId, String token, String deviceId})>
+      _quizCredentials() async {
+    final userId = await _api.userId;
+    final token = await _api.token;
+    if (userId.isEmpty || token.isEmpty) {
+      throw const ApiException(
+        'Not logged in',
+        statusCode: 401,
+        isSessionExpired: true,
+        failureKind: ApiFailureKind.unauthorized,
+      );
+    }
+    return (userId: userId, token: token, deviceId: await _api.deviceId);
+  }
+
   /// `POST /SaveQuickQuizResponse` — feedback/ratings step.
   /// Official body (`5157.…js`): `{XMLData, QuizId, CourseCode, LectureDate,
   /// LectureNumber, TeacherId (FacultyLogin), LoginName, AccessToken, deviceId}`;
@@ -349,6 +377,7 @@ class AcademicService {
     required String teacherId,
     required List<Map<String, String>> answers,
   }) async {
+    final credentials = await _quizCredentials();
     final body = {
       'XMLData': _quizXml(answers),
       'QuizId': quizId,
@@ -356,17 +385,17 @@ class AcademicService {
       'LectureDate': lectureDate,
       'LectureNumber': lectureNumber,
       'TeacherId': teacherId,
-      'LoginName': await _api.userId,
-      'AccessToken': await _api.token,
-      'deviceId': await _api.deviceId,
+      'LoginName': credentials.userId,
+      'AccessToken': credentials.token,
+      'deviceId': credentials.deviceId,
     };
     final data = await _api.post('/SaveQuickQuizResponse',
         order: ParamOrder.none, data: body, policy: RequestPolicy.mutation);
     final root = asMap(data);
     final res = asMap(root?['SaveQuickQuizResponseResult']);
     return (
-      returnValue: asString(res?['ReturnValue']),
-      returnValue2: asString(res?['ReturnValue2']),
+      returnValue: _quizResultScalar(res?['ReturnValue']),
+      returnValue2: _quizResultScalar(res?['ReturnValue2']),
     );
   }
 
@@ -378,20 +407,21 @@ class AcademicService {
     required String quizId,
     required List<Map<String, String>> answers,
   }) async {
+    final credentials = await _quizCredentials();
     final body = {
       'XMLData': _quizXml(answers, withTime: true),
       'QuizId': quizId,
-      'LoginName': await _api.userId,
-      'AccessToken': await _api.token,
-      'deviceId': await _api.deviceId,
+      'LoginName': credentials.userId,
+      'AccessToken': credentials.token,
+      'deviceId': credentials.deviceId,
     };
     final data = await _api.post('/InsertQuickQuizResponse',
         order: ParamOrder.none, data: body, policy: RequestPolicy.mutation);
     final root = asMap(data);
     final res = asMap(root?['InsertQuickQuizResponseResult']);
     return (
-      returnValue: asString(res?['ReturnValue']),
-      returnValue2: asString(res?['ReturnValue2']),
+      returnValue: _quizResultScalar(res?['ReturnValue']),
+      returnValue2: _quizResultScalar(res?['ReturnValue2']),
     );
   }
 

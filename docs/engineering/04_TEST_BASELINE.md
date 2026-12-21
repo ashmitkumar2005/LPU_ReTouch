@@ -1,5 +1,84 @@
 # 04 — Test Baseline
 
+## Phase 05B.2A update — Quiz submission safety + foundation corrections (2026-12-21; automated + physical-device verification complete)
+
+Commands: `flutter test` (exit 0; all tests pass), `flutter analyze` (348 issues: 0 errors / 25
+warnings / 323 info; unchanged from Phase 05B.1/05A), `git diff --check` (clean). Starting
+baseline verified at commit `fb501b97f6b2e8314be58b3d0b5b715786ebf6c6`: **321 passed** across
+**21 files**, analyzer 348, both goldens unchanged. Added **39 tests**:
+
+- `test/submission_safety_regression_test.dart` (**8 unit tests**, group E): HTTP 408/409
+  classify uncertain (not rejection); verified 400/403/404/422 rejections retained; pre-dispatch
+  failures remain distinct/retryable; sensitive/structured/technical server text rejected with
+  local fallback; safe validation messages retained; failure tokens not shown; quiz
+  `{ReturnValue, ReturnValue2}` explicit success/rejection/unknown/message-only behavior;
+  pre-dispatch outcome releases guard for deliberate retry.
+- `test/quiz_submission_test.dart` (**28 widget tests**, groups A–D) using real
+  `QuizDetailScreen`/`AcademicService`/`AuthService`/`ApiClient`/`CacheService` with fake Dio
+  transport, synthetic quiz/credentials and isolated temporary Hive:
+  - A (01–05): ten rapid Submit taps -> one Save + one Insert in order, pending button/options
+    disabled and single SnackBar; direct handler re-entry blocked; validation makes zero
+    requests and releases guard; immutable identity/selection/`timeRemaining` snapshot; separate
+    quiz identity/widget replacement resets state and ignores stale responses.
+  - B (06–12): ratings-only Save only; questions-only Insert only; combined order/counts;
+    confirmed rating rejection stops answers and allows corrected retry; uncertain rating
+    timeout stops answers + duplicate-risk Cancel no request; rating success then answer timeout
+    retains partial stage/selections/no rating replay; answer rejection preserves selections and
+    partial state.
+  - C (13–23): empty, malformed, message-only, nested-malformed/unknown responses uncertain;
+    HTTP 409 on ratings uncertain/stops answers; HTTP 408 on questions uncertain/no retry;
+    connection loss no auto-resubmit; 401 auth recovery no replay; deliberate Submit anyway one
+    new request; read-only status check no mutations and completed-list lock; sensitive server
+    text never rendered.
+  - D (24–28): disposal during pending safe; navigation away during pending safe/no second
+    stage; rebuild while pending no duplicate; timer countdown freeze/selection/payload/stop and
+    completion lock; missing credentials fail pre-dispatch with zero requests and safe retry
+    without a duplicate warning.
+- `test/hostel_submission_test.dart` (**+3 widget tests**, 36–38): HTTP 409/408 on leave
+  submission uncertain/no retry; sensitive rejection text sanitized/local fallback.
+
+Total tests **360 passed / 0 failed / 0 skipped** across **23 files** (+39 tests, +2 files);
+analyzer unchanged; both existing goldens pass unchanged. Physical-device preview verification
+completed on the unlocked Xiaomi `23027RAD4I` with isolated `com.lputouch.lpu_touch_p05b2a` and
+fake transport/synthetic scenarios: combined rapid taps **G1 S1 I1**, ratings-only **G1 S1 I0**,
+partial-insert timeout dialog/read-only status check with no mutation replay, and pending
+navigation **G1 S1 I0** with no Flutter/FATAL exceptions; preview package/artifacts cleaned and
+production app/data untouched. Full details: `08_SUBMISSION_SAFETY.md` §8.
+
+| Metric | Phase 01 | Phase 05A | Phase 05B.1 | Phase 05B.2A current |
+|---|---|---|---|---|
+| Total / passed | 81 / 81 | 286 / 286 | 321 / 321 | **360 / 360** |
+| Failed / skipped | 0 / 0 | 0 / 0 | 0 / 0 | **0 / 0** |
+| Test files | 12 | 19 | 21 | **23** |
+| Unit tests | 67 | 216 | 226 | **234** (+8 foundation regression) |
+| Widget tests (incl. 2 goldens) | 14 | 70 | 95 | **126** (+28 quiz, +3 hostel regression) |
+| Analyzer errors / warnings / info | 0 / 25 / 324 | 0 / 25 / 323 = 348 | 0 / 25 / 323 = 348 | **0 / 25 / 323 = 348** (unchanged) |
+| Goldens | 2 unchanged | 2 unchanged | 2 unchanged | **2 unchanged, both pass** |
+
+### New Phase 05B.2A coverage (39 tests)
+
+- **Foundation corrections (8):** HTTP 408/409 ambiguity; verified 4xx rejection retention;
+  pre-dispatch distinction; arbitrary sensitive/structured/technical text sanitization plus safe
+  validation retention; failure token suppression; strict quiz pair success/rejection/unknown;
+  guard release for deliberate pre-dispatch retry. (`test/submission_safety_regression_test.dart`)
+- **Quiz guards/immutability (5):** rapid taps/locking/single SnackBar/order/payload; direct
+  re-entry; validation zero-request; snapshot immutability; per-identity isolation. (`test/quiz_submission_test.dart`)
+- **Quiz variants/stages (7):** ratings-only; questions-only; combined; rating rejection stops
+  answers/corrected retry; rating uncertainty duplicate dialog/Cancel; rating success + answer
+  timeout partial retention/no replay/limitation; answer rejection preserves selections/partial
+  lock. (`test/quiz_submission_test.dart`)
+- **Quiz responses/recovery/privacy (11):** empty/malformed/message-only/nested-malformed;
+  HTTP 409/408; connection loss; 401 auth recovery no replay; deliberate uncertain resubmit;
+  read-only status check/no mutation/completed lock; sensitive text never rendered.
+  (`test/quiz_submission_test.dart`)
+- **Quiz lifecycle/timer/pre-dispatch (5):** disposal pending; navigation pending; rebuild
+  pending; timer selection/freeze/payload/stop; missing credentials fail pre-dispatch with zero
+  requests and safe retry without duplicate warning. (`test/quiz_submission_test.dart`)
+- **Hostel foundation regression (3):** HTTP 409/408 leave uncertain/no retry; sensitive
+  rejection sanitized. (`test/hostel_submission_test.dart`)
+
+---
+
 ## Phase 05B.1 update — Submission safety foundation + hostel/OTP integration (2026-12-21; automated and physical verification complete)
 
 Commands: `flutter test` (exit 0; all tests pass) and `flutter analyze` (348 issues: 0 errors /

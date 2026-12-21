@@ -1,15 +1,20 @@
-# 08 — Submission Safety (Phase 05B.1)
+# 08 — Submission Safety (Phases 05B.1 + 05B.2A)
 
-Status: **Phase 05B.1 complete** (submission safety foundation + hostel/OTP integration;
-automated verification and physical-device preview verification completed 2026-12-21).
-Uncommitted on branch `main` on top of commit
-`4435c5a99f90ffd2c0f8b4ba582fad7a27eac69a` (Phase 05A). Phase 05B.2–05B.4 are **NOT STARTED**.
+Status: **Phase 05B.1 complete and committed** at
+`fb501b97f6b2e8314be58b3d0b5b715786ebf6c6` (`fix: add submission safety guards for hostel OTP
+and leave`). **Phase 05B.2A (quiz submission safety + shared foundation corrections) complete**
+for implementation/automated verification and physical-device preview verification on
+2026-12-21. Phase 05B.2A changes are uncommitted in the working tree on top of
+`fb501b97f6b2e8314be58b3d0b5b715786ebf6c6`.
+Phase 05B.2B–05B.4 and later phases are **NOT STARTED**.
 
-Scope executed: reusable per-operation submission guard/outcome foundation and its application
-to `HostelScreen` OTP generation and leave application submission. No other screen, quiz,
-attendance, fee, authentication/session concurrency, HTTP retry engine, cache format, navigation,
-theme, dependency, API contract or golden change was made. No real OTP or leave application was
-sent; all verification used synthetic fixtures and fake transports.
+Scope executed: reusable per-operation submission guard/outcome foundation (Phase 05B.1) applied
+to `HostelScreen` OTP generation and leave application submission; then Phase 05B.2A hardening of
+shared outcome classification/sanitization (HTTP 408/409 ambiguity and safe server-text
+filtering) and application to `QuizDetailScreen` quiz feedback/answers submission. No other
+screen, authentication/session concurrency, HTTP retry engine, cache format, navigation, theme,
+dependency, API contract or golden change was made. No real OTP, leave application or quiz
+submission was sent; all verification used synthetic fixtures and fake transports.
 
 ---
 
@@ -57,7 +62,28 @@ The Phase 05B.1 invariants are:
 |---|---|
 | `submission_state.dart` | `SubmissionStatus` enum: `idle`, `validating`, `submitting`, `succeeded`, `rejected`, `uncertain`. |
 | `submission_controller.dart` | Per-operation `SubmissionController` (`ChangeNotifier`) owning status, settled outcome and a synchronous busy guard; safe disposal/reset/safety release. |
-| `submission_outcome.dart` | Immutable `SubmissionOutcome` (`confirmedSuccess`, `confirmedRejection`, `uncertain`, `preDispatchFailure`), student-facing messages, `classifySubmissionResponse()` and `classifySubmissionError()`. |
+| `submission_outcome.dart` | Immutable `SubmissionOutcome` (`confirmedSuccess`, `confirmedRejection`, `uncertain`, `preDispatchFailure`), student-facing messages, `classifySubmissionResponse()`, `classifySubmissionError()` and the strict quiz-pair helper `classifyQuizSubmissionResponse()`. |
+
+Phase 05B.2A shared foundation corrections:
+
+- `classifySubmissionError()` classifies HTTP **408** and **409** as `uncertain` (no documented
+  endpoint evidence proves rejection; the server may already have processed the mutation). Other
+  4xx statuses remain confirmed rejections when the body carries only a safe message or fall back
+  to the caller's local rejection message. Pre-dispatch authorization/token failures remain
+  `preDispatchFailure`; verified 4xx rejections and 5xx/transport ambiguity remain distinct.
+- `_safeServerMessage()` now rejects structured JSON/XML/HTML fragments, multiline/control text,
+  URLs, emails, sensitive labels (`OTP`, tokens, passwords, bearer/authorization, registration
+  number/RegNo, student/user identifiers, mobile/phone, device id, raw payloads, card data),
+  long digit runs/phone-like numbers, mixed opaque token strings and technical exception/stack
+  diagnostics. Only short, single-line student-safe scalar validation text is retained; otherwise
+  callers show their locally controlled fallback/success message. Hostel validation text such as
+  `"Invalid leave dates"` is retained, while sensitive/technical server text is never displayed.
+- `classifyQuizSubmissionResponse()` treats the documented `{ReturnValue, ReturnValue2}` pair
+  conservatively: only explicit success tokens/phrases in `ReturnValue` (or explicit failure
+  markers in either field) are classified; empty, message-only, malformed, unknown or arbitrary
+  text stays `uncertain`. Success always displays the local quiz message. (The generic
+  `classifySubmissionResponse()` keeps its Phase 05B.1 legacy `ReturnValue` compatibility for
+  hostel OTP fixtures so existing behavior is preserved.)
 
 Design properties:
 
@@ -142,8 +168,10 @@ Explicit markers accepted by `_hasExplicitSuccess` / `_failureInfo`:
   `succeeded`, `ok`, `submitted`, `saved`, `accepted`, `done`, `completed`, `applied`, or a
   phrase containing `success`/`submitted successfully`/etc.).
 - Legacy `ReturnValue`/`returnValue`: `true`, positive number, or non-empty string that is not a
-  failure token/phrase. This accommodates the existing mobileapi response wrapper shape while
-  never displaying the value.
+  failure token/phrase. This accommodates the existing hostel mobileapi response wrapper shape
+  while never displaying the value. The quiz-specific helper (Phase 05B.2A) deliberately does
+  **not** accept arbitrary non-empty `ReturnValue` strings; it requires an explicit success token
+  or success phrase.
 - Rejection: non-empty `Error`/`error`/`ErrorMessage`/`errorMessage`/`Fault`/`fault`, false
   success flags, failure `status`/`Result`/`result` tokens/phrases, `ReturnValue` false/`0`/
   failure token/phrase, or a message field containing a failure phrase
@@ -163,7 +191,7 @@ Explicit markers accepted by `_hasExplicitSuccess` / `_failureInfo`:
 | Error condition | Outcome | Student-facing message behavior |
 |---|---|---|
 | `ApiFailureKind.unauthorized` with local `Not logged in` message, or any failure whose message is `Not logged in` / `Could not obtain mobile API token` | `preDispatchFailure` | Generic "could not request/submit" message; safe retry is allowed (the request was not dispatched). |
-| `ApiFailureKind.http` with 4xx status | `confirmedRejection` | Safe scalar message from response body when available, otherwise caller fallback; 401 unauthorized/session expiry uses the caller's session-expired message. |
+| `ApiFailureKind.http` with 4xx status | `confirmedRejection`, except **408/409** which are `uncertain` | Safe scalar message from response body when sanitizer accepts it, otherwise caller fallback; 401 unauthorized/session expiry uses the caller's session-expired message; 408/409 use the caller uncertain message. |
 | `ApiFailureKind.http` with 5xx status | `uncertain` | Caller uncertain message; request may have reached the server. |
 | `ApiFailureKind.timeout`, `connection`, `unknown`, `cancelled`, `decode` | `uncertain` | Caller uncertain message; no automatic retry. |
 | Any non-`ApiException`/unexpected error | `uncertain` | Caller uncertain message; raw exception text never shown. |
@@ -184,6 +212,20 @@ A real server response that is valid in practice but uses a message-only/unknown
 the uncertain message rather than false success. Before relaxing classification in a future
 phase, confirm the response contract from an authoritative source and add tests/fixtures; do
 not probe with live student submissions or real OTPs.
+
+For quick quizzes, `docs/OFFICIAL_API_INVENTORY.md` documents only the result wrappers
+`{SaveQuickQuizResponseResult: {ReturnValue, ReturnValue2}}` and
+`{InsertQuickQuizResponseResult: {ReturnValue, ReturnValue2}}`; the meanings of specific
+`ReturnValue`/`ReturnValue2` values and any answers-only continuation semantics are **not
+verified**. Phase 05B.2A therefore invents no endpoint, idempotency key or value semantics:
+`ReturnValue` requires an explicit success token/phrase, explicit failure markers reject with a
+sanitized safe message or local fallback, and everything else (HTTP 200/empty/malformed/unknown/
+message-only) is uncertain. A combined attempt sends ratings first and dispatches answers only
+after verified rating success. If ratings succeed and the answers stage is rejected, times out or
+is otherwise uncertain, the local attempt stage is retained conservatively: selections stay
+visible and locked, no automatic resubmission occurs, confirmed ratings are never replayed, and
+no unverified answers-only continuation is attempted. Tapping Submit in that partial state only
+shows an explicit limitation notice with an existing read-only quiz-status check (and Close).
 
 ---
 
@@ -233,17 +275,85 @@ not probe with live student submissions or real OTPs.
 - All post-await UI work is guarded by `mounted`; controllers and text controllers are disposed
   in `dispose()`. `_historyChecking` guards repeated Check leave history taps.
 
+### 5.3 QuizDetailScreen integration (Phase 05B.2A)
+
+- `_submit()` reuses a per-screen `SubmissionController` (`beginValidation()` synchronously
+  before validation, dialogs or the first `await`); direct re-entry and rapid taps return
+  immediately and every path settles `cancelValidation()`/`complete()` (with a `finally`
+  uncertain-safety fallback). Submit shows an inline spinner and is disabled while busy; option
+  taps are locked while validation/submission/status-check is active or after the attempt
+  becomes partial/completed.
+- Validation still requires every rating and question to be answered; validation failures show
+  the existing local SnackBars, release the guard and make zero requests. Before dispatch the
+  handler snapshots the quiz identity fields, selected option ids and per-question
+  `timeRemaining` (`> 0 ? value : '0'`, ratings `'0'`) into unmodifiable maps/lists so rebuilds or
+  conflicting edits cannot mutate an in-flight payload. Existing request payload contracts in
+  `AcademicService.submitQuizRatings`/`submitQuizAnswers` are unchanged; response result fields
+  are treated as scalars only (map/list values become empty/uncertain, never success text).
+  `_quizCredentials()` resolves `userId`/`token` (and `deviceId`) before building either request
+  body and throws the local pre-dispatch `Not logged in` error when credentials are missing, so
+  no mutation is dispatched with empty auth fields and the retryable pre-dispatch path is
+  preserved end-to-end.
+- Ratings-only, questions-only and combined quiz data are supported. Combined sends
+  `POST /SaveQuickQuizResponse` first and only sends `POST /InsertQuickQuizResponse` after
+  verified rating success; a confirmed rating rejection or uncertain rating outcome stops answer
+  dispatch. Request counts remain exactly one per stage per deliberate attempt.
+- Local per-attempt stage: `idle` -> `ratingsConfirmed` after verified rating success when
+  questions remain -> `completed` on final verified success. Rating success followed by answer
+  rejection/timeout/pre-dispatch failure keeps `ratingsConfirmed`, preserves selections and shows
+  a sanitized partial-submission message explaining that automatic resubmission is disabled for
+  this attempt and a status check is available. Ratings-only confirmed success goes directly to
+  `completed`. Completed attempts disable Submit and ignore handler re-entry; partial attempts
+  dispatch no mutation when Submit is tapped and show the **"Submission partially completed"**
+  notice with Close / Check quiz status. No confirmed rating stage is replayed and no
+  answers-only continuation is attempted without verified API semantics.
+- First-stage confirmed rejection preserves selections and allows a corrected deliberate retry
+  without a duplicate warning. First-stage uncertainty/connection loss/timeout/HTTP 408/409
+  preserves selections and shows a local uncertain message; the next Submit opens the
+  **"Previous submission unconfirmed"** dialog with Cancel, Check quiz status and Submit anyway.
+  Cancel/status-check dispatch no mutation; Submit anyway performs one deliberate snapshotted
+  request. Pre-dispatch credential/token failures remain safely retryable without the duplicate
+  warning. No automatic retry, replay on auth recovery, or restart on rebuild/navigation occurs.
+- Read-only verification uses existing `fetchPendingQuizzes(subject, forceRefresh: true)` and
+  `fetchCompletedQuizzes(subject, forceRefresh: true)` (`GetLectureQuizCount` /
+  `GetQuickQuizCompletedQuizs`), matched conservatively by quiz id and lecture type. A completed
+  list match locks the screen as completed; a pending-only/unknown result states that submission
+  is not confirmed and leaves state unchanged; failures show only a local retry message. No new
+  endpoint, polling or auto-matching is added.
+- Per-question countdown behavior is preserved: timers decrement the first unanswered timed
+  question, selection freezes that question's remaining time, and `TimeAllowedInSeconds` parsing
+  and `timeRemaining` payloads are unchanged. The timer is cancelled on completion/partial
+  settlement, identity change and disposal; it does not tick in non-idle stages.
+- Quiz identity is included in load/attempt guards (`didUpdateWidget`/generation checks), so
+  replacing the widget with another quiz resets attempts/controllers/timer and ignores stale
+  responses. All post-await work is `mounted`/generation-guarded; SnackBars clear stale messages
+  before showing a new one. Student-facing errors are local sanitized messages; raw
+  `ReturnValue`/`ReturnValue2`, `e.toString()`, sensitive server text and the old
+  empty-`Submitted` fallbacks are never displayed. Stage state is in memory per screen instance
+  only (no disk persistence, global registry or auto-resume).
+
 ---
 
 ## 6. Limitations and deferred work
 
-- Only `HostelScreen` OTP/leave flows are integrated. Quiz, attendance rectification, fees,
-  visitor pass, laundry/mess, RMS, feedback, BackToBasics and all other screens are unchanged and
-  remain for explicitly authorized future phases; this phase does not establish a global
-  submission queue or cross-screen coordinator.
+- Phase 05B.1 integrated only `HostelScreen` OTP/leave flows; Phase 05B.2A integrated only
+  `QuizDetailScreen`. Attendance rectification, fees, visitor pass, laundry/mess, RMS, feedback,
+  BackToBasics and all other screens remain unchanged for explicitly authorized future phases;
+  this work does not establish a global submission queue or cross-screen coordinator.
 - Response shapes for `GenerateLeaveOTP` and `InsertLeaveApplication` are undocumented in the
   repository's API inventory; conservative classification can label a genuinely successful
-  message-only/unknown response as uncertain. No live API probing was performed.
+  message-only/unknown response as uncertain. No live API probing was performed. Quick-quiz
+  result value semantics (`ReturnValue`/`ReturnValue2`) are likewise unverified, so unknown/
+  message-only responses remain uncertain.
+- Quiz partial recovery is intentionally conservative because answers-only continuation has no
+  verified API semantics: after verified rating success plus answer failure, the attempt remains
+  locked for further mutations and the user can only run the existing read-only status check.
+  Full recovery of an unconfirmed answers stage would require verified server semantics or a
+  change confirmed by an authoritative contract; no endpoint or idempotency key was invented.
+- Quiz stage/outcome state is held in memory per `QuizDetailScreen` instance (no disk
+  persistence, global registry or background queue). Popping the screen or app restart loses the
+  local partial/uncertain context; returning to a fresh screen does not automatically resubmit
+  and has no retained stage. Automatic resubmission/replay never occurs.
 - No explicit idempotency key, server-side duplicate detection, repository or offline queue is
   added (later architecture phases). Uncertain recovery is user-driven only.
 - `SubmissionOutcome`/controller state is in-memory only; it is not persisted across screen
@@ -253,9 +363,11 @@ not probe with live student submissions or real OTPs.
   programming/unexpected exceptions are conservatively uncertain rather than assumed pre-dispatch.
 - HTTP 5xx and post-dispatch cancellation are uncertain at the submission layer; no automatic
   retry or stale-submission fallback is introduced.
-- Physical-device verification used a debug synthetic preview package, not a production release
-  build or live university backend; automated tests cover the deterministic classification
-  matrix.
+- Phase 05B.1 physical-device verification used a debug synthetic preview package, not a
+  production release build or live university backend; automated tests cover the deterministic
+  classification matrix. Phase 05B.2A's isolated preview APK was also verified on the Xiaomi
+  device with fake transport/synthetic quiz scenarios (see §8); no live network call, real
+  credential, real quiz, real student data, or production app/data was touched.
 
 ---
 
@@ -306,9 +418,73 @@ Targeted existing suites:
 Baseline before changes: 286 passed / 0 failed / 0 skipped across 19 files; analyzer 0 errors /
 25 warnings / 323 info = 348. Both goldens pass unchanged; no golden file was regenerated.
 
+### Phase 05B.2A automated evidence (2026-12-21)
+
+Starting baseline verified at `fb501b97f6b2e8314be58b3d0b5b715786ebf6c6`: tracked tree clean except
+existing untracked `LPU+Touch_23.53_APKPure.xapk`, `ai-essay.md`, `prototype/`,
+`test/failures/`; `flutter test` **321 passed / 0 failed / 0 skipped** (21 files); `flutter
+analyze` **0 errors / 25 warnings / 323 info = 348**.
+
+New/updated tests (+39 total):
+
+- `test/submission_safety_regression_test.dart` — **8 unit tests** (group E): HTTP 408/409
+  uncertain not rejection; verified 400/403/404/422 rejection retained; pre-dispatch failures
+  distinct/retryable; arbitrary/sensitive server text sanitized/fallback; safe validation text
+  retained; failure tokens not displayed; quiz explicit-success/failure/unknown pairs; guard
+  release for deliberate retry.
+- `test/quiz_submission_test.dart` — **28 widget tests** (groups A–D) using real
+  `QuizDetailScreen`/`AcademicService`/`AuthService`/`ApiClient`/`CacheService` with a fake Dio
+  transport, synthetic quiz data/credentials and temporary Hive storage:
+  - **A (01–05):** ten rapid Submit taps -> exactly one Save and one Insert in order with pending
+    controls/options disabled and one SnackBar; direct handler re-entry once; validation zero
+    requests and released guard; immutable identity/selections snapshot and timeRemaining
+    payload; separate quiz identity/widget replacement ignores stale responses.
+  - **B (06–12):** ratings-only (Save only); questions-only (Insert only); combined order/counts;
+    confirmed rating rejection stops answers and allows corrected retry; uncertain rating timeout
+    stops answers and duplicate-risk dialog Cancel dispatches nothing; rating success then answer
+    timeout retains partial stage, preserves selections, shows limitation and never replays
+    ratings; answer rejection preserves selections and partial state with no resubmission.
+  - **C (13–23):** empty response uncertain; malformed plain response uncertain; message-only
+    uncertain; malformed nested result value uncertain; HTTP 409 on ratings uncertain/stops
+    answers; HTTP 408 on questions uncertain/single-attempt; connection loss no auto-resubmit;
+    401 auth recovery no mutation replay; deliberate Submit anyway sends exactly one new request;
+    read-only status check makes no mutations and completed-list match locks completion;
+    sensitive raw server text never rendered (also success carries only local message).
+  - **D (24–28):** disposal during pending submission safe; navigating away during pending
+    submission safe with no second stage; rebuild while pending preserves guard/no duplicate;
+    timer countdown freezes on selection, sends per-question remaining time and stops/locks after
+    completion; missing stored credentials fail pre-dispatch with zero requests, safe retry and
+    no duplicate warning.
+- `test/hostel_submission_test.dart` — **3 added widget tests** (36–38): HTTP 409/408 on leave
+  submission uncertain/no retry; sensitive rejection text falls back to local message.
+
+Commands/results after changes:
+
+```text
+flutter test test/submission_safety_regression_test.dart test/submission_controller_test.dart
+  -> 18 passed / 0 failed / 0 skipped (exit 0)
+flutter test test/quiz_submission_test.dart
+  -> 28 passed / 0 failed / 0 skipped (exit 0)
+flutter test test/hostel_submission_test.dart
+  -> 28 passed / 0 failed / 0 skipped (exit 0)
+flutter test
+  -> 360 passed / 0 failed / 0 skipped, 23 files (exit 0)
+flutter analyze
+  -> 348 issues: 0 errors / 25 warnings / 323 info (exit 1 due pre-existing diagnostics; no new)
+git diff --check
+  -> exit 0
+```
+
+Goldens remain unchanged and pass. Unit tests 234 (+8), widget tests 126 (+31), total 360.
+Physical-device preview verification was completed on the unlocked Xiaomi `23027RAD4I` with
+isolated package `com.lputouch.lpu_touch_p05b2a`, fake transport and synthetic scenarios; no
+Flutter/FATAL exceptions occurred, and preview artifacts were cleaned up (see §8).
+
 ---
 
-## 8. Physical-device verification (2026-12-21) — complete
+## 8. Physical-device verification
+
+### Phase 05B.1 (2026-12-21) — complete
 
 Device: Xiaomi `23027RAD4I` (Android 15 / API 35, serial `ca4e432b`, 1080×2400), unlocked.
 Preview package: isolated `com.lputouch.lpu_touch_p05b1` with separate application label/id,
@@ -356,29 +532,76 @@ Evidence notes/screenshots are kept outside the repository under `/tmp/opencode/
 (`p05b1_*.png`, `/tmp/opencode/install_p05b1*.out`); no credentials, tokens, student records or
 sensitive screenshots are included in repository documentation.
 
+### Phase 05B.2A (2026-12-21) — complete
+
+Device: Xiaomi `23027RAD4I` (Android 15 / API 35, serial `ca4e432b`, 1080×2400), unlocked by
+the owner. Preview package: isolated `com.lputouch.lpu_touch_p05b2a` with separate application
+label/id, a fake Dio transport, synthetic credentials and synthetic quiz data with scenario
+counters (G=GetQuickQuizQuestions, S=SaveQuickQuizResponse, I=InsertQuickQuizResponse,
+L=GetLectureQuizCount, C=GetQuickQuizCompletedQuizs). **No live network call, real credential,
+real quiz, or real student data occurred.** Direct `adb install` was still blocked by MIUI
+(`INSTALL_FAILED_USER_RESTRICTED`); the preview was installed through the on-device Package
+Installer after the owner-authorized MIUI confirmation. No developer/security setting toggles,
+credentials, production app or production app data were touched.
+
+Checks performed via adb input + UI hierarchy + logcat:
+
+1. **Combined (QZ1):** one Get request; selecting one rating and one answer then five rapid
+   Submit taps produced exactly **G1 S1 I1** — one Save followed by one Insert, in order; the
+   pending Submit was disabled/spinner and success showed `Quiz submitted successfully.`.
+2. **Ratings-only (QZ2):** `Questions (0)`; a double Submit tap produced exactly **G1 S1 I0** —
+   one Save, no Insert; `Quiz feedback submitted successfully.` shown.
+3. **Partial uncertainty (QZ3, Save success then synthetic Insert timeout):** **G1 S1 I1**;
+   selections were preserved, the partial notice was shown, and Submit opened **"Submission
+   partially completed"** (`Close` / `Check quiz status`) with no additional Save/Insert.
+   Tapping `Check quiz status` issued only the existing read-only pending and completed list
+   reads (**L1 C1**) with no mutation replay; repeating Submit showed the same partial dialog
+   and counts remained **G1 S1 I1 L1 C1**.
+4. **Pending navigation (QZ4, 3 s delayed Save):** pending Submit had no text/desc and
+   `enabled=false` with spinner; pressing back during the pending request returned to the hub
+   with **G1 S1 I0**, so Save settled after disposal without dispatching the second-stage Insert
+   and without post-dispose errors. No Flutter/FATAL exceptions appeared in logcat.
+5. **Cleanup:** preview package uninstalled (`pm list packages` shows only the real
+   `com.lputouch.lpu_touch`), preview APK/UI dumps removed from `/sdcard`, and
+   `/tmp/opencode/p05b2a_preview` removed. The real app/data was never opened and remains
+   untouched. Synthetic verification notes are kept outside the repository at
+   `/tmp/opencode/p05b2a_device_verified.txt`; no credentials, tokens, student records or
+   sensitive screenshots are included in repository documentation.
+
 ---
 
 ## 9. Rollback
 
-All Phase 05B.1 changes are uncommitted on top of `4435c5a99f90ffd2c0f8b4ba582fad7a27eac69a`:
+Phase 05B.1 is committed at `fb501b97f6b2e8314be58b3d0b5b715786ebf6c6` (on top of Phase 05A
+commit `4435c5a99f90ffd2c0f8b4ba582fad7a27eac69a`). Phase 05B.2A changes are uncommitted in the
+working tree on top of `fb501b97f6b2e8314be58b3d0b5b715786ebf6c6`.
 
-- Restore `lib/screens/hostel_screen.dart` to `HEAD` (or reverse its Phase 05B.1 diff).
-- Delete `lib/core/submission/` (`submission_state.dart`, `submission_controller.dart`,
-  `submission_outcome.dart`).
-- Delete `test/submission_controller_test.dart` and `test/hostel_submission_test.dart`.
-- Revert the Phase 05B.1 doc sections or delete `docs/engineering/08_SUBMISSION_SAFETY.md`.
+Phase 05B.2A rollback (no dependency, schema, cache format, API contract, navigation, theme or
+golden change; no data migration or device cleanup beyond the preview already removed):
 
-No dependency, schema, cache format, API contract, navigation, theme or golden change is
-involved; rollback requires no data migration or device cleanup beyond the preview package
-(already uninstalled). Preserve unrelated untracked files in the working tree.
+- Restore `lib/core/submission/submission_outcome.dart` to `fb501b9` (or reverse its sanitizer,
+  408/409 uncertainty and quiz-pair helper diff).
+- Restore `lib/screens/quiz_screen.dart` and `lib/services/academic_service.dart` to `fb501b9`.
+- Delete `test/quiz_submission_test.dart` and `test/submission_safety_regression_test.dart`;
+  restore `test/hostel_submission_test.dart` to `fb501b9` (removing tests 36–38).
+- Revert the Phase 05B.2A documentation sections; preserve unrelated untracked files in the
+  working tree. Do not reset/clean the branch.
+
+Historical Phase 05B.1 rollback (if reverting the committed phase itself): restore
+`lib/screens/hostel_screen.dart` from `4435c5a`, delete `lib/core/submission/`,
+`test/submission_controller_test.dart`, `test/hostel_submission_test.dart` and revert its doc
+sections.
 
 ---
 
-## 10. Migration checklist for Phase 05B.2 / 05B.3 / 05B.4
+## 10. Migration checklist for remaining Phase 05B.2–05B.4
 
-Status: **05B.2 NOT STARTED · 05B.3 NOT STARTED · 05B.4 NOT STARTED.** Do not begin any
-subphase without explicit instruction; use the same checklist independently for each assigned
-screen/operation. Do not infer screen assignments from this document.
+Status: **05B.2A (QuizDetailScreen) COMPLETE for implementation/automated + physical-device
+preview verification · remaining 05B.2 subphases NOT STARTED · 05B.3 NOT STARTED · 05B.4 NOT
+STARTED.**
+Do not begin any remaining subphase without explicit instruction; use the same checklist
+independently for each assigned screen/operation. Do not infer screen assignments from this
+document.
 
 Per-operation migration steps:
 
@@ -419,6 +642,6 @@ Per-operation migration steps:
       and this document. If a physical Android device is available, verify with an isolated
       temporary preview package + fake transport + synthetic data and clean up completely.
 
-Known untouched submission areas for future authorized auditing (not an assignment): quiz,
-attendance rectification, fee extension/undertaking, mess/laundry, RMS, visitor pass,
-BackToBasics, feedback and other form/action screens.
+Known untouched submission areas for future authorized auditing (not an assignment): attendance
+rectification, fee extension/undertaking, mess/laundry, RMS, visitor pass, BackToBasics,
+feedback and other form/action screens. Quiz (`QuizDetailScreen`) was addressed in Phase 05B.2A.

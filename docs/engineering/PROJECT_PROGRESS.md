@@ -1,12 +1,13 @@
 # PROJECT PROGRESS — LPU ReTouch architectural stabilization (24 phases)
 
-Last updated: **Phase 05B.1 submission safety foundation + hostel/OTP integration complete (automated + physical-device preview verification, 2026-12-21)**.
+Last updated: **Phase 05B.2A quiz submission safety + shared foundation corrections complete (automated + physical-device verification 2026-12-21). Phase 05B.1 is committed.**
 Phase 01 baseline commit: `b79d7ccc8a175350f072e451f02569f6c0c88d88` (branch `main`, tracked tree clean at that point).
 Phase 04A/04B base commit: `cbbb58fa3dcfd09a348618b50a283720a5f60e16`. Phase 04C reviewed base
 commit: `abd38919bf82adaf31b19d20ca9596671d35936b`; Phase 04C is committed at
 `39d77fe0c4a0f7440a849fdd15a54f9e61d53`. Phase 05A is committed at
-`4435c5a99f90ffd2c0f8b4ba582fad7a27eac69a` (latest local commit). Phase 05B.1 changes are
-uncommitted in the working tree on top of that commit.
+`4435c5a99f90ffd2c0f8b4ba582fad7a27eac69a`. Phase 05B.1 is committed at
+`fb501b97f6b2e8314be58b3d0b5b715786ebf6c6` (verified starting commit for Phase 05B.2A).
+Phase 05B.2A changes are uncommitted in the working tree on top of that commit.
 Authoritative reference for all future phases: this `docs/engineering/` directory.
 
 **Rule for future agents:** update this file at the end of every phase; preserve existing
@@ -27,9 +28,11 @@ network success, strengthened schedule response validation and verified account/
 with automated tests plus corrected on-device checks; the predecessor Phase 04B preview checks
 remain historical and Phase 04C completed its pending corrected sensitive-domain check on the
 Xiaomi device. Phase 05B.1 added the reusable per-operation submission safety foundation and
-integrated it into hostel OTP generation and leave application submission; Phase 05B.2–05B.4
-(remaining UI submission/double-tap scope) and Phase 06 have not started. Do not begin Phase
-05B.2–05B.4 or Phase 06 without explicit instruction.
+integrated it into hostel OTP generation and leave application submission; Phase 05B.2A hardened
+HTTP 408/409 classification and server-text sanitization and integrated quiz ratings/answers
+submission safety into `QuizDetailScreen` (automated + physical-device preview verification
+complete). Remaining Phase 05B.2 subphases (05B.2B+), 05B.3, 05B.4 and Phase 06 have not
+started. Do not begin them without explicit instruction.
 
 - [x] **01 Project baseline** — COMPLETE
 - [x] **02 Demo data removal** — COMPLETE
@@ -38,8 +41,9 @@ integrated it into hostel OTP generation and leave application submission; Phase
 - [x] **04B Stale-data fallback and offline schedule recovery** — COMPLETE (automated + partial physical-device verification historically; corrected pending device check completed in Phase 04C)
 - [x] **04C Cache correctness hardening** — COMPLETE (automated + physical-device verification)
 - [x] **05A HTTP retry policy** — COMPLETE (automated + physical-device verification)
-- [x] **05B.1 Submission safety foundation + hostel/OTP integration** — COMPLETE (automated + physical-device preview verification)
-- [ ] **05B HTTP retry safety follow-up (remaining UI double-tap prevention: 05B.2–05B.4)** — NOT STARTED
+- [x] **05B.1 Submission safety foundation + hostel/OTP integration** — COMPLETE (committed `fb501b9`; automated + physical-device preview verification)
+- [x] **05B.2A Quiz submission safety + shared foundation corrections** — COMPLETE (uncommitted on `fb501b9`; automated + physical-device preview verification)
+- [ ] **05B HTTP retry safety follow-up (remaining UI double-tap prevention: 05B.2B–05B.4)** — NOT STARTED
 - [ ] 06 Authentication concurrency
 - [ ] 07 Credential and account isolation
 - [ ] 08 Request deduplication
@@ -875,10 +879,11 @@ doc sections. No dependency, cache/schema, golden or API-contract change is invo
 ## Phase 05B.1 — Submission safety foundation + hostel/OTP integration (COMPLETE; automated + physical-device preview verification 2026-12-21)
 
 **Scope executed:** built the reusable `lib/core/submission/` foundation and integrated it only
-into `HostelScreen` OTP generation and leave application submission. Phase 05B.2–05B.4 screens
-(quiz, attendance, fees, visitor pass, laundry/mess, RMS, BackToBasics, feedback, etc.) remain
-untouched and not started. No HTTP retry engine, auth/session concurrency, cache, dependency,
-navigation, theme, API contract or golden change was introduced.
+into `HostelScreen` OTP generation and leave application submission. At the time of Phase 05B.1
+the remaining 05B.2–05B.4 screens (quiz, attendance, fees, visitor pass, laundry/mess, RMS,
+BackToBasics, feedback, etc.) were untouched and not started; quiz was later addressed in Phase
+05B.2A and all other screens remain untouched. No HTTP retry engine, auth/session concurrency,
+cache, dependency, navigation, theme, API contract or golden change was introduced.
 
 **Implementation changes:**
 - `lib/core/submission/submission_state.dart` (new): `SubmissionStatus { idle, validating,
@@ -966,18 +971,118 @@ and `docs/engineering/08_SUBMISSION_SAFETY.md`; updated `PROJECT_PROGRESS.md`,
 **Rollback:** restore `lib/screens/hostel_screen.dart` to `HEAD` (`4435c5a`), delete
 `lib/core/submission/`, both new test files and `docs/engineering/08_SUBMISSION_SAFETY.md`, and
 revert the Phase 05B.1 doc sections; no dependency/schema/cache/golden/device migration needed.
+(Phase 05B.1 itself is committed at `fb501b97f6b2e8314be58b3d0b5b715786ebf6c6`.)
 
-## Phase 05B — HTTP retry safety follow-up (05B.1 COMPLETE; 05B.2–05B.4 NOT STARTED)
+## Phase 05B.2A — Quiz submission safety + shared foundation corrections (COMPLETE automated + physical-device preview, 2026-12-21)
+
+**Verified starting state:** commit `fb501b97f6b2e8314be58b3d0b5b715786ebf6c6`
+(`fix: add submission safety guards for hostel OTP and leave`), tracked tree clean, untracked
+`LPU+Touch_23.53_APKPure.xapk`, `ai-essay.md`, `prototype/`, `test/failures/` preserved.
+Starting `flutter test`: **321 passed / 0 failed / 0 skipped**, 21 files; `flutter analyze`:
+**0 errors / 25 warnings / 323 info = 348**.
+
+**Scope executed:** exclusively Phase 05B.2A — quiz submission safety in `QuizDetailScreen` plus
+two narrow shared submission-foundation corrections (HTTP 408/409 uncertainty classification;
+server-text sanitization on outcome/error paths) with regression tests. Did not start
+05B.2B/2C/3/4 or Phase 06, did not redesign UI/navigation, did not commit or push.
+
+**Implementation changes:**
+- `lib/core/submission/submission_outcome.dart`: HTTP 408/409 from `classifySubmissionError()`
+  are now `uncertain` (no documented rejection evidence), while verified 4xx rejections and
+  pre-dispatch credential/token failures remain distinct. `_safeServerMessage()` and error-body
+  message extraction now reject structured JSON/XML/HTML, control/multiline text, URLs, emails,
+  technical exception/stack strings, sensitive labels (OTP/token/password/bearer/authorization/
+  registration/student or user ids/mobile/phone/device id/payload/raw/card data), long
+  digit/phone runs and opaque tokens; safe short validation messages (e.g. `"Invalid leave
+  dates"`) are retained and sensitive/technical text falls back to local messages. Added
+  `classifyQuizSubmissionResponse()` with strict explicit success/failure handling for the
+  documented `{ReturnValue, ReturnValue2}` pair (unknown/message-only/empty/malformed ->
+  uncertain; local success message only).
+- `lib/services/academic_service.dart`: quick-quiz response fields are read as scalars only
+  (map/list values become empty/uncertain instead of being flattened), preserving the exact
+  request payload contracts and endpoint shapes for `submitQuizRatings` and `submitQuizAnswers`.
+  `_quizCredentials()` resolves `LoginName`/`AccessToken`/`deviceId` before building a quiz
+  request and throws the local pre-dispatch `Not logged in` error when userId/token are missing,
+  so no mutation is dispatched with empty auth fields and safe retry is preserved.
+- `lib/screens/quiz_screen.dart`: reuses a per-screen `SubmissionController`; synchronous
+  `beginValidation()` before validation/dialogs/await with settlement on every path and a
+  `finally` safety release; disposable/mounted/generation/identity guards; pending Submit/option
+  controls disabled with inline spinner; immutable snapshot of quiz identity, selections and
+  per-question `timeRemaining` before async work; validation errors make zero requests; timer
+  logic/`TimeAllowedInSeconds` behavior preserved (decrement first unanswered, selection freezes,
+  timer stopped/cancelled on completion/partial/identity change/dispose). Supports ratings-only,
+  questions-only and combined: combined sends `/SaveQuickQuizResponse` first and only advances on
+  verified rating success; confirmed rating rejection/uncertainty stops answer dispatch and
+  preserves selections. Local stage `idle -> ratingsConfirmed -> completed` per screen attempt:
+  first-stage rejection allows corrected deliberate retry; first-stage uncertainty shows
+  duplicate-risk dialog (Cancel / Check quiz status via existing read-only
+  `fetchPendingQuizzes` + `fetchCompletedQuizzes(forceRefresh: true)` / Submit anyway); rating
+  success plus answer rejection/timeout/pre-dispatch keeps `ratingsConfirmed`, preserves and
+  locks selections, never replays confirmed ratings, dispatches no unverified answers-only
+  continuation, and shows explicit partial-submission limitation with status check; completed
+  attempts lock Submit and block handler re-entry. Removed raw server/exception text,
+  `Submitted` fallbacks and duplicate SnackBars; all user messages are sanitized/local.
+- `test/submission_safety_regression_test.dart` (new, 8 unit tests) and
+  `test/quiz_submission_test.dart` (new, 28 widget tests) plus 3 added foundation-regression
+  tests in `test/hostel_submission_test.dart` (36–38) exercise the real production paths with
+  fake Dio transport, synthetic quiz/credentials and isolated temporary Hive storage, asserting
+  exact transport invocation counts/order/bodies, stage transitions, ambiguity/privacy/recovery/
+  lifecycle/timer/pre-dispatch behavior, and no live endpoints.
+
+**Automated verification (baseline -> current):**
+- `flutter test`: **360 passed / 0 failed / 0 skipped**, **23 files** (+39 tests: 8 foundation
+  unit + 28 quiz widget + 3 hostel widget); both existing goldens unchanged and passing.
+- `flutter analyze`: **0 errors / 25 warnings / 323 info = 348** (unchanged); no new
+  diagnostics suppressed; `git diff --check` clean (exit 0).
+
+**Contract limitations / deferred work:**
+- Quick-quiz result value semantics and answers-only continuation are unverified in
+  `docs/OFFICIAL_API_INVENTORY.md`; no endpoints/idempotency/contracts invented. Partial failure
+  is conservatively locked (status check + explicit limitation only).
+- Attempt/stage state is in memory per screen instance (no disk persistence/global registry);
+  popping/reopening loses local partial/uncertain context without automatic resubmission.
+- No dependency, cache schema, HTTP retry engine, auth concurrency, navigation, theme or golden
+  changes; remaining UI submission screens (05B.2B–05B.4) and Phase 06 remain not started.
+- Physical-device preview verification completed on the unlocked Xiaomi `ca4e432b` with
+  isolated package `com.lputouch.lpu_touch_p05b2a`, fake transport and synthetic scenarios:
+  combined rapid taps **G1 S1 I1** (one Save then one Insert), ratings-only **G1 S1 I0**,
+  partial Insert timeout dialog + read-only status check **L1 C1** with no mutation replay, and
+  back-navigation during pending Save **G1 S1 I0** with disabled pending Submit and no
+  Flutter/FATAL exceptions. Direct `adb install` remained MIUI-restricted; installation used
+  the on-device Package Installer with owner-authorized confirmation. Preview package, APK/UI
+  dumps and temporary source were removed; only the real `com.lputouch.lpu_touch` remains and
+  production app/data was untouched. Synthetic notes: `/tmp/opencode/p05b2a_device_verified.txt`.
+
+**Files changed/created (Phase 05B.2A):** modified
+`lib/core/submission/submission_outcome.dart`, `lib/screens/quiz_screen.dart`,
+`lib/services/academic_service.dart`, `test/hostel_submission_test.dart`; created
+`test/submission_safety_regression_test.dart`, `test/quiz_submission_test.dart`; updated
+`docs/engineering/08_SUBMISSION_SAFETY.md`, `02_ISSUE_REGISTER.md`, `04_TEST_BASELINE.md`,
+`PROJECT_PROGRESS.md`.
+
+**Rollback:** on top of `fb501b97f6b2e8314be58b3d0b5b715786ebf6c6`, restore
+`lib/core/submission/submission_outcome.dart`, `lib/screens/quiz_screen.dart`,
+`lib/services/academic_service.dart` and `test/hostel_submission_test.dart`; delete the two new
+test files and revert the Phase 05B.2A doc sections. No dependency/schema/cache/golden/device
+migration needed; no preview package remains installed.
+
+**Next phase (awaiting explicit instruction/review):** Phase 05B.2B (remaining 05B.2 screen
+submission safety) or as assigned; do not proceed automatically. Before starting, re-check
+baseline and confirm device verification/authorization status.
+
+## Phase 05B — HTTP retry safety follow-up (05B.1 + 05B.2A COMPLETE; remaining NOT STARTED)
 
 
-- **Status:** 05B.1 is complete (submission safety foundation + hostel/OTP integration; see
-  `08_SUBMISSION_SAFETY.md`). Phases 05B.2–05B.4 remain **not started** pending explicit
-  instruction; do not proceed automatically.
+- **Status:** 05B.1 (submission safety foundation + hostel/OTP integration) is committed at
+  `fb501b9`; 05B.2A (quiz submission safety + shared foundation corrections) is complete for
+  automated + physical-device preview verification and uncommitted on top of it. See
+  `08_SUBMISSION_SAFETY.md`. Remaining 05B.2 subphases (05B.2B+), 05B.3 and 05B.4 remain
+  **not started** pending explicit instruction; do not proceed automatically.
 - **Remaining scope:** apply the documented per-operation submission safety migration checklist
-  to the remaining user-initiated mutation/side-effecting-request screens (quiz, attendance,
-  fee, visitor pass, laundry/mess, RMS, BackToBasics, feedback, etc. as explicitly assigned).
-  The HTTP retry loop and mutation replay protection from finding D are already addressed in
-  Phase 05A; see `07_HTTP_RETRY_POLICY.md`.
+  to the remaining user-initiated mutation/side-effecting-request screens (attendance,
+  fee, visitor pass, laundry/mess, RMS, BackToBasics, feedback, etc. as explicitly assigned;
+  quiz was completed in 05B.2A). The HTTP retry loop and mutation replay protection from finding
+  D are already addressed in Phase 05A; see `07_HTTP_RETRY_POLICY.md`.
 
 ## Phase 06 — Authentication concurrency (NOT STARTED)
 
@@ -1219,14 +1324,18 @@ revert the Phase 05B.1 doc sections; no dependency/schema/cache/golden/device mi
 
 1. Read `docs/engineering/00_PROJECT_BASELINE.md`, `02_ISSUE_REGISTER.md`, and this file.
 2. Verify git state: `git status --porcelain`. Phase 05A is committed at
-   `4435c5a99f90ffd2c0f8b4ba582fad7a27eac69a` on `main`; Phase 05B.1 changes are uncommitted in
-   the working tree on top of that commit. Preserve unrelated untracked files; do not reset/clean.
+   `4435c5a99f90ffd2c0f8b4ba582fad7a27eac69a` on `main`; Phase 05B.1 is committed at
+   `fb501b97f6b2e8314be58b3d0b5b715786ebf6c6`; Phase 05B.2A changes are uncommitted in the
+   working tree on top of that commit. Preserve unrelated untracked files; do not reset/clean.
 3. Re-run `flutter analyze` and `flutter test` before changes and record counts (current
-   baseline after Phase 05B.1: 0 errors / 25 warnings / 323 info = 348; 321 pass across 21 files).
-   Phase 04A/05A/05B.1 physical verification is complete (Phase 04B historical checks partial;
-   Phase 04C corrected pending checks completed on device). Phase 05B.2–05B.4 have not started;
-   do not begin them without explicit instruction. See `08_SUBMISSION_SAFETY.md` for the current
-   foundation and migration checklist.
+   baseline after Phase 05B.2A: 0 errors / 25 warnings / 323 info = 348; 360 pass across 23 files;
+   goldens unchanged). Phase 04A/05A/05B.1 physical verification is complete (Phase 04B
+   historical checks partial; Phase 04C corrected pending checks completed on device); Phase
+   05B.2A physical-device preview verification is also complete on `ca4e432b` (see
+   `08_SUBMISSION_SAFETY.md` §8 and `/tmp/opencode/p05b2a_device_verified.txt`). Remaining
+   05B.2 subphases (05B.2B+), 05B.3, 05B.4 and Phase 06 have not started; do not begin them
+   without explicit instruction. See `08_SUBMISSION_SAFETY.md` for the current foundation and
+   migration checklist.
 4. Execute only the next explicitly approved phase; keep changes minimal; add tests in the same
    phase for the matrix in `04_TEST_BASELINE.md`; update `PROJECT_PROGRESS.md` and relevant docs.
 5. If device measurements are needed, ensure the Xiaomi 23027RAD4I is unlocked and awake; use a

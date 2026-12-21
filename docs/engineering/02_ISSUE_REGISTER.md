@@ -6,6 +6,70 @@ Severity: **S1** critical data/session risk · **S2** high user-visible defect �
 
 ---
 
+## Phase 05B.2A update — Quiz submission safety + shared foundation corrections (2026-12-21; implementation/automated/physical-device verification complete)
+
+Phase 05B.2A is built on committed Phase 05B.1 (`fb501b97f6b2e8314be58b3d0b5b715786ebf6c6`).
+It addresses the UI double-tap / unsafe-submission follow-up to finding **D** for
+`QuizDetailScreen` ratings/feedback and answers submission, and applies two narrow shared
+foundation corrections confirmed during review:
+
+1. **HTTP 408/409 ambiguity:** without documented endpoint evidence proving rejection,
+   `classifySubmissionError()` now classifies HTTP 408/409 as `uncertain` rather than
+   `confirmedRejection`. Verified 4xx rejections and pre-dispatch failures remain distinct;
+   5xx/timeout/connection/unknown/cancellation remain uncertain with no auto-retry.
+2. **Server-text sanitization:** `_safeServerMessage()`/error-body message extraction now reject
+   JSON/XML/HTML/structured text, control/multiline text, URLs, emails, technical
+   exception/stack tokens, sensitive labels (OTP/token/password/bearer/registration/student/user
+   ids/mobile/phone/device id/payload/raw/card data), long digit/phone runs and opaque tokens,
+   falling back to local controlled messages while retaining safe short validation text (e.g.
+   `"Invalid leave dates"`). Hostel regression behavior is preserved.
+
+Quiz integration reuses a per-screen `SubmissionController` with synchronous validation guard
+before validation/dialogs/await, disabled pending controls/options, immutable identity/selection/
+`timeRemaining` snapshot, and exact payload contracts unchanged (`AcademicService` now resolves
+the existing credentials before building a quiz request and fails pre-dispatch with zero requests
+when they are missing). Ratings-only, questions-only and
+combined flows are supported; combined sends ratings first and only dispatches answers after
+verified rating success. Confirmed rating rejection or uncertainty stops answer dispatch and
+preserves selections; first-stage uncertainty requires the **"Previous submission unconfirmed"**
+dialog (Cancel / Check quiz status via existing read-only `fetchPendingQuizzes` +
+`fetchCompletedQuizzes(forceRefresh: true)` / Submit anyway) before deliberate resubmission.
+Rating success followed by answer rejection/timeout/pre-dispatch keeps local stage
+`ratingsConfirmed`, preserves selections, disables mutations, never replays confirmed ratings
+and shows an explicit partial-submission limitation with read-only status check (no unverified
+answers-only continuation). Confirmed completion locks Submit and prevents handler re-entry;
+empties/malformed/message-only/unknown responses (HTTP 200 alone included) are never success;
+raw server text/technical exceptions/old empty-`Submitted` fallbacks are removed; sanitized local
+messages and non-duplicating SnackBars are used. Timer behavior/contract is preserved and timer
+is stopped/cancelled on completion/partial/dispose; quiz identity replacement resets attempt
+state and ignores stale responses. No new endpoints, idempotency keys, dependencies, global
+registry, polling, storage or auto-retry were added.
+
+Contract limitation: the API inventory documents only the quick-quiz `{ReturnValue,
+ReturnValue2}` result wrappers without verified value/continuation semantics, so quiz
+classification accepts only explicit success/failure markers and treats unknown/message-only
+responses as uncertain; partial answers continuation remains conservatively locked. Stage state is
+in-memory per screen instance (no disk persistence), so popping/reopening a screen loses local
+partial/uncertain context without auto-resubmitting. Details/tests/rollback are in
+`08_SUBMISSION_SAFETY.md`.
+
+Verification: **+39 tests** (`test/submission_safety_regression_test.dart` 8 unit tests;
+`test/quiz_submission_test.dart` 28 widget tests using real `QuizDetailScreen`/`AcademicService`/
+`AuthService`/`ApiClient`/`CacheService` with fake Dio transport + synthetic data; +3 hostel
+foundation-regression widget tests in `test/hostel_submission_test.dart`). Full suite **360
+passed / 0 failed / 0 skipped**, **23 files** (from 321/21); analyzer unchanged at **0 errors /
+25 warnings / 323 info = 348**; `git diff --check` clean; goldens unchanged and passing.
+Physical-device preview verification completed on the unlocked Xiaomi `ca4e432b` with isolated
+package `com.lputouch.lpu_touch_p05b2a`, fake transport and synthetic scenarios: combined rapid
+taps **G1 S1 I1** in Save→Insert order, ratings-only **G1 S1 I0**, partial answer-timeout
+dialog + read-only status check (`L1 C1`) without mutation replay, and back-navigation during
+pending Save **G1 S1 I0** with no Flutter/FATAL exceptions. The preview package, APK/UI dumps
+and temporary source were removed; only the real `com.lputouch.lpu_touch` remains, with
+production app/data untouched. Details are in `08_SUBMISSION_SAFETY.md` §8; synthetic
+verification notes are outside the repository at `/tmp/opencode/p05b2a_device_verified.txt`.
+
+---
+
 ## Phase 05B.1 update — Submission safety foundation + hostel/OTP integration (2026-12-21, implementation/automated/physical verification complete)
 
 Phase 05B.1 addresses the UI double-tap / unsafe-submission follow-up to finding **D** for
@@ -42,9 +106,9 @@ showed the uncertain copy with no auto-retry; form/dates preserved; Check leave 
 only a read-only record fetch and switched tabs; uncertain resubmission dialog warned of
 duplicates, Cancel preserved input and made no request, Submit anyway sent one deliberate request
 and success cleared the form; preview package uninstalled, artifacts removed and real
-`com.lputouch.lpu_touch` untouched. Remaining UI submission screens (quiz, attendance, fee,
-visitor, laundry/mess, RMS, BackToBasics, feedback, etc.) are **not started** and remain for
-explicitly authorized 05B.2–05B.4 work; do not begin them automatically.
+`com.lputouch.lpu_touch` untouched. Remaining UI submission screens (attendance, fee, visitor,
+laundry/mess, RMS, BackToBasics, feedback, etc.; quiz was addressed in Phase 05B.2A) are **not
+started** and remain for explicitly authorized 05B.2–05B.4 work; do not begin them automatically.
 
 ---
 
