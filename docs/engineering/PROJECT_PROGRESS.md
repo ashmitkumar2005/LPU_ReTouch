@@ -1,13 +1,14 @@
 # PROJECT PROGRESS — LPU ReTouch architectural stabilization (24 phases)
 
-Last updated: **Phase 05B.2A quiz submission safety + shared foundation corrections complete (automated + physical-device verification 2026-12-21). Phase 05B.1 is committed.**
+Last updated: **Phase 05B.2B student eligibility, feature audit and menu visibility corrections complete (automated verification complete; physical-device verification pending, 2026-12-21). Phase 05B.2A is committed at `7d3c5dd`; Phase 05B.2B changes are uncommitted on top of it.**
 Phase 01 baseline commit: `b79d7ccc8a175350f072e451f02569f6c0c88d88` (branch `main`, tracked tree clean at that point).
 Phase 04A/04B base commit: `cbbb58fa3dcfd09a348618b50a283720a5f60e16`. Phase 04C reviewed base
 commit: `abd38919bf82adaf31b19d20ca9596671d35936b`; Phase 04C is committed at
 `39d77fe0c4a0f7440a849fdd15a54f9e61d53`. Phase 05A is committed at
 `4435c5a99f90ffd2c0f8b4ba582fad7a27eac69a`. Phase 05B.1 is committed at
 `fb501b97f6b2e8314be58b3d0b5b715786ebf6c6` (verified starting commit for Phase 05B.2A).
-Phase 05B.2A changes are uncommitted in the working tree on top of that commit.
+Phase 05B.2A is committed at `7d3c5dd` (`fix: add quiz submission safety guards`) on top of
+`fb501b9`. Phase 05B.2B changes are uncommitted in the working tree on top of `7d3c5dd`.
 Authoritative reference for all future phases: this `docs/engineering/` directory.
 
 **Rule for future agents:** update this file at the end of every phase; preserve existing
@@ -31,8 +32,12 @@ Xiaomi device. Phase 05B.1 added the reusable per-operation submission safety fo
 integrated it into hostel OTP generation and leave application submission; Phase 05B.2A hardened
 HTTP 408/409 classification and server-text sanitization and integrated quiz ratings/answers
 submission safety into `QuizDetailScreen` (automated + physical-device preview verification
-complete). Remaining Phase 05B.2 subphases (05B.2B+), 05B.3, 05B.4 and Phase 06 have not
-started. Do not begin them without explicit instruction.
+complete, committed `7d3c5dd`). Phase 05B.2B audited feature role eligibility, added the pure
+centralized visibility policy and corrected student navigation/search/Quick Access/routing
+(automated verification complete; physical-device verification pending; attendance rectification
+migration excluded while source/service are preserved and hidden from students). Remaining Phase
+05B.2C (BackToBasics), 05B.3 (financial), 05B.4 (remaining submission screens) and Phase 06 have
+not started. Do not begin them without explicit instruction.
 
 - [x] **01 Project baseline** — COMPLETE
 - [x] **02 Demo data removal** — COMPLETE
@@ -42,8 +47,9 @@ started. Do not begin them without explicit instruction.
 - [x] **04C Cache correctness hardening** — COMPLETE (automated + physical-device verification)
 - [x] **05A HTTP retry policy** — COMPLETE (automated + physical-device verification)
 - [x] **05B.1 Submission safety foundation + hostel/OTP integration** — COMPLETE (committed `fb501b9`; automated + physical-device preview verification)
-- [x] **05B.2A Quiz submission safety + shared foundation corrections** — COMPLETE (uncommitted on `fb501b9`; automated + physical-device preview verification)
-- [ ] **05B HTTP retry safety follow-up (remaining UI double-tap prevention: 05B.2B–05B.4)** — NOT STARTED
+- [x] **05B.2A Quiz submission safety + shared foundation corrections** — COMPLETE (committed `7d3c5dd`; automated + physical-device preview verification)
+- [x] **05B.2B Student eligibility, feature audit and menu visibility corrections** — COMPLETE (automated verification complete; physical-device verification pending; uncommitted on `7d3c5dd`)
+- [ ] **05B HTTP retry safety follow-up (remaining UI double-tap prevention: 05B.2C–05B.4)** — NOT STARTED
 - [ ] 06 Authentication concurrency
 - [ ] 07 Credential and account isolation
 - [ ] 08 Request deduplication
@@ -1042,7 +1048,9 @@ server-text sanitization on outcome/error paths) with regression tests. Did not 
 - Attempt/stage state is in memory per screen instance (no disk persistence/global registry);
   popping/reopening loses local partial/uncertain context without automatic resubmission.
 - No dependency, cache schema, HTTP retry engine, auth concurrency, navigation, theme or golden
-  changes; remaining UI submission screens (05B.2B–05B.4) and Phase 06 remain not started.
+  changes; remaining UI submission screens (then planned as 05B.2B–05B.4) and Phase 06 remain not
+  started. (05B.2B was subsequently authorized as the eligibility/visibility phase above; 05B.2C–
+  05B.4 and Phase 06 remain not started.)
 - Physical-device preview verification completed on the unlocked Xiaomi `ca4e432b` with
   isolated package `com.lputouch.lpu_touch_p05b2a`, fake transport and synthetic scenarios:
   combined rapid taps **G1 S1 I1** (one Save then one Insert), ratings-only **G1 S1 I0**,
@@ -1060,29 +1068,107 @@ server-text sanitization on outcome/error paths) with regression tests. Did not 
 `docs/engineering/08_SUBMISSION_SAFETY.md`, `02_ISSUE_REGISTER.md`, `04_TEST_BASELINE.md`,
 `PROJECT_PROGRESS.md`.
 
-**Rollback:** on top of `fb501b97f6b2e8314be58b3d0b5b715786ebf6c6`, restore
+**Rollback:** Phase 05B.2A is committed at `7d3c5dd`; relative to `fb501b9`, restore
 `lib/core/submission/submission_outcome.dart`, `lib/screens/quiz_screen.dart`,
 `lib/services/academic_service.dart` and `test/hostel_submission_test.dart`; delete the two new
 test files and revert the Phase 05B.2A doc sections. No dependency/schema/cache/golden/device
 migration needed; no preview package remains installed.
 
-**Next phase (awaiting explicit instruction/review):** Phase 05B.2B (remaining 05B.2 screen
-submission safety) or as assigned; do not proceed automatically. Before starting, re-check
-baseline and confirm device verification/authorization status.
+**Subsequent status:** Phase 05B.2A is committed at `7d3c5dd`; Phase 05B.2B (student eligibility,
+feature audit and menu visibility corrections) is complete for automated verification and
+uncommitted on top of `7d3c5dd`. 05B.2C, 05B.3, 05B.4 and Phase 06 remain not started.
 
-## Phase 05B — HTTP retry safety follow-up (05B.1 + 05B.2A COMPLETE; remaining NOT STARTED)
+## Phase 05B.2B — Student eligibility, feature audit and menu visibility corrections (COMPLETE automated; physical-device verification pending, 2026-12-21)
+
+**Verified starting state:** commit `7d3c5dd` (`fix: add quiz submission safety guards`) on top of
+`fb501b9`, branch `main`, untracked `LPU+Touch_23.53_APKPure.xapk`, `ai-essay.md`, `prototype/`,
+`test/failures/` preserved. Starting `flutter test`: **360 passed / 0 failed / 0 skipped**, 23
+files; `flutter analyze`: **0 errors / 25 warnings / 323 info = 348**.
+
+**Scope executed:** exclusively Phase 05B.2B — audited implemented features against official
+bundle/dashboard evidence, added a centralized pure-Dart student feature eligibility policy,
+hidden confirmed faculty/employee and ODL/other-role workflows from student navigation, search,
+Quick Access, settings, routing and stale shortcuts, fixed conflicting normalized route aliases,
+preserved persisted Quick Access safely, removed the student attendance rectification entry and
+gated ODL feedback categories. Attendance rectification submission migration is explicitly
+excluded (source/service preserved, hidden from students, zero rectification calls while browsing
+attendance). No 05B.2C BackToBasics, 05B.3 financial, 05B.4 remaining screens or Phase 06 work was
+started; no commit or push.
+
+**Implementation changes:**
+- Created `lib/utils/feature_eligibility.dart` (pure Dart, no Flutter/storage/network imports):
+  `FeatureRole {student, employee, odl}`, `FeatureClassification` (core student, conditional
+  student, shared, faculty/employee, other role, unverified, application local), `FeedbackTab`
+  and `StudentFeatureEligibility` (`normalize`, `eligibilityOf`, `isVisible`,
+  `isVisibleForStudent`, `feedbackTabEligibility`, `isFeedbackTabVisible`,
+  `sanitizeQuickAccessTitles`). Default role is student; unknown titles default `unverified` and
+  visible; conflicting normalized aliases throw; duplicate same-class aliases allowed.
+- `lib/utils/menu_router.dart`: `_isMenuVisible` checks title/route/OutAppBrowser;
+  `catalog`, `visibleMenus`, `filterQuickAccess`, `screenFor` and `open` are role-aware and filter
+  hidden entries; `filterQuickAccess` matches normalized titles, preserves order/dedupes/caps at
+  8 and safely ignores malformed/stale entries; hidden titles no-op in `open` (no ComingSoon
+  fallback). Removed conflicting/duplicate cases: `sittingplan` now maps only to
+  `SeatingPlanScreen` (not `ExamTasksScreen`) and duplicate `studentedurevolution` removed.
+- `lib/screens/attendance_screen.dart`: removed rectification import and header edit-calendar
+  entry; attendance data/percentages/duty leave/detail navigation/refresh preserved.
+- `lib/screens/feedback_screen.dart`: ODL category fetch and UI gated by
+  `isFeedbackTabVisible(FeedbackTab.odl)`; student/GL/SDC/TD/LT/reference flows preserved.
+- `lib/services/quick_access_service.dart`: `init()` reads raw prefs and sanitizes in memory
+  without persisting; `saveItems()`/reset persist sanitized selections; malformed prefs fall back
+  to defaults.
+- `lib/widgets/liquid_search_overlay.dart`: uses `MenuRouter.visibleMenus` for empty-query list
+  and query results.
+- Created `test/feature_eligibility_test.dart` (28 tests, scenarios 01–28) and
+  `test/feature_eligibility_widget_test.dart` (9 widget tests, scenarios 29–37) using synthetic
+  fixtures/fake transport; updated `test/menu_router_test.dart` and
+  `test/menu_router_phase_g_test.dart` expectations for hidden student entries while preserving
+  staff/ODL role checks. Details in `09_STUDENT_FEATURE_ELIGIBILITY.md`.
+
+**Automated verification (baseline -> current):**
+- `flutter test`: **397 passed / 0 failed / 0 skipped**, **25 files** (+37 tests: 28 policy/prefs
+  unit + 9 widget; +2 files); both existing goldens unchanged and passing.
+- `flutter analyze`: **0 errors / 23 warnings / 323 info = 346** (no new diagnostics; 2 old
+  `unreachable_switch_case` warnings removed by the duplicate-alias cleanup; baseline 348);
+  `git diff --check` clean (exit 0).
+
+**Physical-device verification:** PENDING — `adb devices -l` returned no attached devices at
+verification time. Production `com.lputouch.lpu_touch` and its data were not touched; no preview
+package remains installed. See `09_STUDENT_FEATURE_ELIGIBILITY.md` §5 for the isolated-preview
+checklist when the Xiaomi `23027RAD4I` (`ca4e432b`) is available.
+
+**Files created/modified (Phase 05B.2B):** created `lib/utils/feature_eligibility.dart`,
+`test/feature_eligibility_test.dart`, `test/feature_eligibility_widget_test.dart`,
+`docs/engineering/09_STUDENT_FEATURE_ELIGIBILITY.md`; modified `lib/utils/menu_router.dart`,
+`lib/screens/attendance_screen.dart`, `lib/screens/feedback_screen.dart`,
+`lib/services/quick_access_service.dart`, `lib/widgets/liquid_search_overlay.dart`,
+`test/menu_router_test.dart`, `test/menu_router_phase_g_test.dart`, `PROJECT_PROGRESS.md`,
+`02_ISSUE_REGISTER.md`, `04_TEST_BASELINE.md`, `08_SUBMISSION_SAFETY.md`.
+
+**Rollback:** on top of `7d3c5dd`, restore the six modified `lib/`/test files, delete the three
+new code/test files plus `09_STUDENT_FEATURE_ELIGIBILITY.md`, and revert the Phase 05B.2B doc
+sections; preserve unrelated untracked files. No dependency/schema/cache/API/golden migration.
+
+**Next phase (awaiting explicit instruction/review):** 05B.2C BackToBasics, 05B.3 financial, 05B.4
+remaining submission screens or as explicitly assigned; do not proceed automatically. Re-check
+baseline and device verification/authorization before starting.
+
+## Phase 05B — HTTP retry safety follow-up (05B.1 + 05B.2A + 05B.2B COMPLETE; remaining NOT STARTED)
 
 
-- **Status:** 05B.1 (submission safety foundation + hostel/OTP integration) is committed at
-  `fb501b9`; 05B.2A (quiz submission safety + shared foundation corrections) is complete for
-  automated + physical-device preview verification and uncommitted on top of it. See
-  `08_SUBMISSION_SAFETY.md`. Remaining 05B.2 subphases (05B.2B+), 05B.3 and 05B.4 remain
+- **Status:** 05B.1 is committed at `fb501b9`; 05B.2A is committed at `7d3c5dd`; 05B.2B (student
+  eligibility, feature audit and menu visibility corrections) is complete for automated
+  verification, uncommitted on top of `7d3c5dd`, with physical-device verification pending. See
+  `08_SUBMISSION_SAFETY.md` and `09_STUDENT_FEATURE_ELIGIBILITY.md`. Remaining 05B.2C
+  (BackToBasics), 05B.3 (financial) and 05B.4 (remaining submission screens) plus Phase 06 remain
   **not started** pending explicit instruction; do not proceed automatically.
-- **Remaining scope:** apply the documented per-operation submission safety migration checklist
-  to the remaining user-initiated mutation/side-effecting-request screens (attendance,
-  fee, visitor pass, laundry/mess, RMS, BackToBasics, feedback, etc. as explicitly assigned;
-  quiz was completed in 05B.2A). The HTTP retry loop and mutation replay protection from finding
-  D are already addressed in Phase 05A; see `07_HTTP_RETRY_POLICY.md`.
+- **Remaining scope:** 05B.2B was assigned to eligibility/visibility corrections (not another
+  submission migration); attendance rectification submission migration is excluded, with source
+  and service preserved and hidden from student navigation. For remaining explicitly assigned
+  05B.2C–05B.4 work, apply the documented per-operation submission safety migration checklist to
+  the remaining user-initiated mutation/side-effecting-request screens (e.g. fee
+  extension/undertaking, visitor pass, laundry/mess, RMS, BackToBasics, feedback as separately
+  assigned; quiz was completed in 05B.2A). The HTTP retry loop and mutation replay protection
+  from finding D are already addressed in Phase 05A; see `07_HTTP_RETRY_POLICY.md`.
 
 ## Phase 06 — Authentication concurrency (NOT STARTED)
 
@@ -1325,17 +1411,22 @@ baseline and confirm device verification/authorization status.
 1. Read `docs/engineering/00_PROJECT_BASELINE.md`, `02_ISSUE_REGISTER.md`, and this file.
 2. Verify git state: `git status --porcelain`. Phase 05A is committed at
    `4435c5a99f90ffd2c0f8b4ba582fad7a27eac69a` on `main`; Phase 05B.1 is committed at
-   `fb501b97f6b2e8314be58b3d0b5b715786ebf6c6`; Phase 05B.2A changes are uncommitted in the
-   working tree on top of that commit. Preserve unrelated untracked files; do not reset/clean.
+   `fb501b97f6b2e8314be58b3d0b5b715786ebf6c6`; Phase 05B.2A is committed at `7d3c5dd`
+   (`fix: add quiz submission safety guards`); Phase 05B.2B changes are uncommitted in the working
+   tree on top of `7d3c5dd`. Preserve unrelated untracked files (`LPU+Touch_23.53_APKPure.xapk`,
+   `ai-essay.md`, `prototype/`, `test/failures/`); do not reset/clean.
 3. Re-run `flutter analyze` and `flutter test` before changes and record counts (current
-   baseline after Phase 05B.2A: 0 errors / 25 warnings / 323 info = 348; 360 pass across 23 files;
-   goldens unchanged). Phase 04A/05A/05B.1 physical verification is complete (Phase 04B
-   historical checks partial; Phase 04C corrected pending checks completed on device); Phase
-   05B.2A physical-device preview verification is also complete on `ca4e432b` (see
-   `08_SUBMISSION_SAFETY.md` §8 and `/tmp/opencode/p05b2a_device_verified.txt`). Remaining
-   05B.2 subphases (05B.2B+), 05B.3, 05B.4 and Phase 06 have not started; do not begin them
-   without explicit instruction. See `08_SUBMISSION_SAFETY.md` for the current foundation and
-   migration checklist.
+   baseline after Phase 05B.2B: 0 errors / 23 warnings / 323 info = 346; 397 pass across 25 files;
+   goldens unchanged; 2 pre-existing unreachable-switch warnings removed). Phase
+   04A/05A/05B.1 physical verification is complete (Phase 04B historical checks partial; Phase
+   04C corrected pending checks completed on device); Phase 05B.2A physical-device preview
+   verification is also complete on `ca4e432b` (see `08_SUBMISSION_SAFETY.md` §8 and
+   `/tmp/opencode/p05b2a_device_verified.txt`). Phase 05B.2B physical-device verification is
+   **pending** (no device attached at verification time; see
+   `09_STUDENT_FEATURE_ELIGIBILITY.md` §5). Remaining 05B.2C, 05B.3, 05B.4 and Phase 06 have not
+   started; do not begin them without explicit instruction. See `08_SUBMISSION_SAFETY.md` for the
+   submission foundation and migration checklist and `09_STUDENT_FEATURE_ELIGIBILITY.md` for the
+   feature visibility policy.
 4. Execute only the next explicitly approved phase; keep changes minimal; add tests in the same
    phase for the matrix in `04_TEST_BASELINE.md`; update `PROJECT_PROGRESS.md` and relevant docs.
 5. If device measurements are needed, ensure the Xiaomi 23027RAD4I is unlocked and awake; use a

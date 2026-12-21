@@ -40,6 +40,7 @@ import '../screens/thrive_screen.dart';
 import '../screens/timetable_screen.dart';
 import '../screens/transport_screen.dart';
 import '../screens/visitor_pass_screen.dart';
+import 'feature_eligibility.dart';
 
 /// Maps a UMS `MenuText` to the screen that implements it.
 ///
@@ -133,10 +134,32 @@ class MenuRouter {
   static IconData iconFor(String title) =>
       featureIcons[title] ?? Icons.grid_view_rounded;
 
+  static bool _isMenuVisible(
+    Map<dynamic, dynamic> menu, {
+    FeatureRole role = FeatureRole.student,
+  }) {
+    final title = menu['MenuText']?.toString() ?? '';
+    final routeName = menu['RouteName']?.toString() ?? '';
+    if (title.trim().isEmpty) return false;
+    if (routeName == 'OutAppBrowser') return false;
+    if (!StudentFeatureEligibility.isVisible(title, role: role)) {
+      return false;
+    }
+    if (routeName.isNotEmpty &&
+        !StudentFeatureEligibility.isVisible(routeName, role: role)) {
+      return false;
+    }
+    return true;
+  }
+
   /// Merges the UMS `MenuList` with the built-in feature entries (deduped by
-  /// normalised title) so every implemented screen is discoverable in the
-  /// dashboard, search overlay and Quick Access settings.
-  static List<Map<String, dynamic>> catalog(List<dynamic> umsMenus) {
+  /// normalised title) so every eligible implemented screen is discoverable in
+  /// the dashboard, search overlay and Quick Access settings. Hidden
+  /// employee/other-role workflows are filtered from both sources.
+  static List<Map<String, dynamic>> catalog(
+    List<dynamic> umsMenus, {
+    FeatureRole role = FeatureRole.student,
+  }) {
     final out = <Map<String, dynamic>>[];
     final seen = <String>{};
     for (final m in umsMenus) {
@@ -144,45 +167,83 @@ class MenuRouter {
       final title = m['MenuText']?.toString();
       if (title == null || title.isEmpty) continue;
       if (m['RouteName'] == 'OutAppBrowser') continue;
+      if (!_isMenuVisible(m, role: role)) continue;
       final key = _norm(title);
       if (seen.add(key)) out.add(Map<String, dynamic>.from(m));
     }
     for (final b in builtInMenus) {
+      if (!_isMenuVisible(b, role: role)) continue;
       final key = _norm(b['MenuText']!);
       if (seen.add(key)) out.add(Map<String, dynamic>.from(b));
     }
     return out;
   }
 
+  /// Filters an already-built menu list without adding built-ins or mutating
+  /// the input. Used by the search overlay so hidden workflows cannot appear
+  /// even if a caller passes an unfiltered list.
+  static List<dynamic> visibleMenus(
+    List<dynamic> menus, {
+    FeatureRole role = FeatureRole.student,
+  }) =>
+      menus.where((m) => m is Map && _isMenuVisible(m, role: role)).toList();
+
+  static const int _maxQuickAccessItems = 8;
+
   /// Quick Access item selection used by the dashboard.
   ///
   /// Uses a loop instead of `firstWhere(orElse: () => null)`: the list returned
   /// by [catalog] is a typed `List<Map<String, dynamic>>` at runtime, and
   /// `firstWhere` on that type throws when `orElse` returns null.
-  static List<dynamic> filterQuickAccess(List<dynamic> menus, List<String> selected) {
+  static List<dynamic> filterQuickAccess(
+    List<dynamic> menus,
+    List<String> selected, {
+    FeatureRole role = FeatureRole.student,
+  }) {
+    final visible = <Map<dynamic, dynamic>>[
+      for (final item in menus)
+        if (item is Map &&
+            _isMenuVisible(item, role: role) &&
+            StudentFeatureEligibility.isVisible(
+              item['MenuText']?.toString() ?? '',
+              role: role,
+            ))
+          item,
+    ];
     if (selected.isEmpty) {
-      return menus
+      return visible
           .where((item) =>
-              item is Map &&
               item['MenuText'] != 'Announcements' &&
               item['MenuText'] != 'Messages')
           .take(6)
           .toList();
     }
     final out = <dynamic>[];
+    final seen = <String>{};
     for (final title in selected) {
-      for (final m in menus) {
-        if (m is Map && m['MenuText'] == title) {
+      if (!StudentFeatureEligibility.isVisible(title, role: role)) continue;
+      final key = StudentFeatureEligibility.normalize(title);
+      if (key.isEmpty || !seen.add(key)) continue;
+      for (final m in visible) {
+        final menuTitle = m['MenuText']?.toString() ?? '';
+        if (menuTitle == title || _norm(menuTitle) == key) {
           out.add(m);
           break;
         }
       }
+      if (out.length >= _maxQuickAccessItems) break;
     }
     return out;
   }
 
-  /// Returns the destination widget for [title], or null if not implemented.
-  static Widget? screenFor(String title) {
+  /// Returns the destination widget for [title], or null if not implemented
+  /// or not eligible for [role]. Hidden workflows remain in the codebase but
+  /// cannot be opened by a student through direct/stale shortcuts.
+  static Widget? screenFor(
+    String title, {
+    FeatureRole role = FeatureRole.student,
+  }) {
+    if (!StudentFeatureEligibility.isVisible(title, role: role)) return null;
     switch (_norm(title)) {
       case 'announcements':
       case 'announcement':
@@ -290,7 +351,6 @@ class MenuRouter {
       case 'edurevolution':
       case 'studentedrev2':
       case 'studentedrev3':
-      case 'studentedurevolution':
         return const EduRevScreen();
       case 'gamification':
       case 'gamedashboard':
@@ -335,7 +395,6 @@ class MenuRouter {
       case 'examinationtasks':
       case 'examinationtask':
       case 'examtask':
-      case 'sittingplan':
       case 'getexminationtasks':
         return const ExamTasksScreen();
       case 'phonedirectory':
@@ -360,8 +419,16 @@ class MenuRouter {
   }
 
   /// Opens the destination for a UMS menu entry.
-  static Future<void> open(BuildContext context, String title) async {
-    final page = screenFor(title) ??
+  ///
+  /// Hidden workflows intentionally no-op for the current role (including
+  /// stale saved shortcuts); they are not replaced with a ComingSoon screen.
+  static Future<void> open(
+    BuildContext context,
+    String title, {
+    FeatureRole role = FeatureRole.student,
+  }) async {
+    if (!StudentFeatureEligibility.isVisible(title, role: role)) return;
+    final page = screenFor(title, role: role) ??
         ComingSoonScreen(featureName: title, icon: iconFor(title));
     await Navigator.push(
       context,

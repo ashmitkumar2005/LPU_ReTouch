@@ -1,5 +1,54 @@
 # 04 — Test Baseline
 
+## Phase 05B.2B update — Student eligibility, feature audit and menu visibility (2026-12-21; automated verification complete, physical-device verification pending)
+
+Source state: Phase 05B.2A is committed at `7d3c5dd` (`fix: add quiz submission safety guards`) on
+top of `fb501b9`; Phase 05B.2B changes are uncommitted on top of `7d3c5dd`. Baseline verified at
+start: **360 passed / 0 failed / 0 skipped**, **23 files**; `flutter analyze` **0 errors / 25
+warnings / 323 info = 348**.
+
+Commands after changes: `flutter test` (exit 0; all tests pass), `flutter analyze` (346 issues:
+0 errors / 23 warnings / 323 info; exit 1 due pre-existing diagnostics), `git diff --check`
+(exit 0). No new diagnostics; the 2 removed warnings are pre-existing
+`unreachable_switch_case` hits in `lib/utils/menu_router.dart` eliminated by removing duplicate
+`sittingplan` and `studentedurevolution` cases. Both existing goldens unchanged and passing.
+
+Added **37 synthetic tests** in two new files (no dependency changes, fake Dio transport where
+needed, isolated temporary Hive, no live API calls):
+
+- `test/feature_eligibility_test.dart` — **28 tests** (01–28): pure policy classification/
+  visibility (01–09), `MenuRouter.catalog`/`visibleMenus`/`filterQuickAccess`/`screenFor`/alias
+  conflict/normalization/role behavior (10–22), and `QuickAccessService` persisted-pref safety
+  (23–28: in-memory init filtering, malformed fallback, invalid entries, sanitized save, 8-item
+  cap/hidden drop, sanitized reset).
+- `test/feature_eligibility_widget_test.dart` — **9 widget tests** (29–37): `AttendanceScreen`
+  view-only attendance/duty leave/refresh with no rectification entry/calls (29);
+  `AttendanceDetailScreen` Present/Absent/percent/refresh with zero rectification calls (30);
+  `FeedbackScreen` student/GL/SDC/TD/LT/reference preserved and ODL category UI/request absent
+  (31); `DashboardScreen` hidden catalog/stale Quick Access filtering non-destructive (32);
+  `LiquidSearchOverlay` hides filtered menus in suggestions/results and selects visible entries
+  (33); `QuickAccessSettingsScreen` hides hidden search entries/persists sanitized toggles (34)
+  and enforces 8-pinned cap without writing hidden entries (35); `MenuRouter.open` no-ops hidden
+  aliases while visible unknown still opens ComingSoon (36); stale hidden shortcuts blocked with
+  zero network calls and visible student routes intact (37).
+
+Total tests **397 passed / 0 failed / 0 skipped** across **25 files** (from 360/23, +37 tests,
++2 files).
+
+| Metric | Phase 01 | Phase 05A | Phase 05B.1 | Phase 05B.2A | Phase 05B.2B current |
+|---|---|---|---|---|---|
+| Total / passed | 81 / 81 | 286 / 286 | 321 / 321 | 360 / 360 | **397 / 397** |
+| Failed / skipped | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 | **0 / 0** |
+| Test files | 12 | 19 | 21 | 23 | **25** |
+| Analyzer errors / warnings / info | 0 / 25 / 324 | 0 / 25 / 323 = 348 | 0 / 25 / 323 = 348 | 0 / 25 / 323 = 348 | **0 / 23 / 323 = 346** (2 old unreachable-switch warnings removed, no new) |
+| Goldens | 2 unchanged | 2 unchanged | 2 unchanged | 2 unchanged | **2 unchanged, both pass** |
+
+Physical-device verification for Phase 05B.2B is **PENDING** (`adb devices -l` empty at
+verification time); see `09_STUDENT_FEATURE_ELIGIBILITY.md` §5. Remaining 05B.2C/05B.3/05B.4 and
+Phase 06 are not started.
+
+---
+
 ## Phase 05B.2A update — Quiz submission safety + foundation corrections (2026-12-21; automated + physical-device verification complete)
 
 Commands: `flutter test` (exit 0; all tests pass), `flutter analyze` (348 issues: 0 errors / 25

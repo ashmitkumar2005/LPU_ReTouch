@@ -49,7 +49,7 @@ class _LiquidSearchOverlayState extends State<LiquidSearchOverlay> with SingleTi
       setState(() => _results = []);
       return;
     }
-    final filtered = widget.menus.where((m) {
+    final filtered = MenuRouter.visibleMenus(widget.menus).where((m) {
       final text = (m['MenuText'] ?? '').toString().toLowerCase();
       return text.contains(query.toLowerCase());
     }).toList();
@@ -170,7 +170,7 @@ class _LiquidSearchOverlayState extends State<LiquidSearchOverlay> with SingleTi
                               )
                             : Builder(builder: (context) {
                                 final list = _searchController.text.isEmpty
-                                    ? widget.menus
+                                    ? MenuRouter.visibleMenus(widget.menus)
                                     : _results;
                                 return ListView.builder(
                                 itemCount: list.length,

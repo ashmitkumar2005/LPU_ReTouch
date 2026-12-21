@@ -5,6 +5,7 @@ import '../core/theme/design_tokens.dart';
 import '../models/engagement_models.dart';
 import '../models/model_utils.dart';
 import '../services/engagement_service.dart';
+import '../utils/feature_eligibility.dart';
 import '../widgets/dynamic_fields.dart';
 import '../widgets/record_list.dart';
 import '../widgets/sub_page_scaffold.dart';
@@ -139,9 +140,17 @@ class _FeedbackScreenState extends State<FeedbackScreen> {
         }
       }
 
+      final includeOdl = StudentFeatureEligibility.isFeedbackTabVisible(
+        FeedbackTab.odl,
+      );
+      Future<dynamic> optionalFetch(Future<dynamic> Function() fetch) =>
+          includeOdl ? safe<dynamic>(fetch) : Future<dynamic>.value(null);
+
       final r = await Future.wait<dynamic>([
         safe(() => _service.fetchStudentFeedback(forceRefresh: forceRefresh)),
-        safe(() => _service.fetchFeedbackCategories(forceRefresh: forceRefresh)),
+        optionalFetch(
+          () => _service.fetchFeedbackCategories(forceRefresh: forceRefresh),
+        ),
         safe(() => _service.fetchGlFeedbackData(forceRefresh: forceRefresh)),
         safe(() => _service.fetchLtFeedbackQuestions()),
         safe(() => _service.fetchTdClues(forceRefresh: forceRefresh)),
@@ -1026,9 +1035,13 @@ class _FeedbackScreenState extends State<FeedbackScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final includeOdl = StudentFeatureEligibility.isFeedbackTabVisible(
+      FeedbackTab.odl,
+    );
     final children = <Widget>[
       _studentFeedbackSection(),
       _glFeedbackSection(),
+      if (includeOdl) ...[
       const RecordSectionTitle('Feedback Categories'),
       if (_categories.isEmpty)
         Padding(
@@ -1101,6 +1114,7 @@ class _FeedbackScreenState extends State<FeedbackScreen> {
               ],
             ),
           ),
+      ],
       ],
       _refFeedbackSection(),
       _sdcFeedbackSection(),

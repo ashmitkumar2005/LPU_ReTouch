@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:lpu_touch/utils/feature_eligibility.dart';
 import 'package:lpu_touch/utils/menu_router.dart';
 import 'package:lpu_touch/screens/results_screen.dart';
 import 'package:lpu_touch/screens/fees_screen.dart';
@@ -28,8 +29,12 @@ void main() {
       expect(titles, isNot(contains('External')));
       expect(titles, isNot(contains('')));
 
-      // Built-ins are appended when missing.
-      expect(titles, containsAll(['Report Card', 'Admit Card', 'Library', 'Sample Papers', 'Continue Fee', 'Feedback']));
+      // Built-ins are appended when missing; hidden employee/other-role
+      // entries are never added to the student catalogue.
+      expect(titles, containsAll(['Report Card', 'Admit Card', 'Library', 'Sample Papers', 'Feedback']));
+      expect(titles, isNot(contains('Continue Fee')));
+      expect(titles, isNot(contains('Exam Tasks')));
+      expect(titles, isNot(contains('Phone Directory')));
 
       // Deduped: no title appears twice (normalised).
       final norm = titles.map((t) => t.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]'), '')).toList();
@@ -53,7 +58,9 @@ void main() {
       expect(MenuRouter.screenFor('Fee Statement'), isA<FeesScreen>());
       expect(MenuRouter.screenFor('Log RMS Request'), isA<RmsScreen>());
       expect(MenuRouter.screenFor('Sample Papers'), isA<SamplePapersScreen>());
-      expect(MenuRouter.screenFor('Continue Fee'), isA<ContinueFeeScreen>());
+      expect(MenuRouter.screenFor('Continue Fee'), isNull);
+      expect(MenuRouter.screenFor('Continue Fee', role: FeatureRole.odl),
+          isA<ContinueFeeScreen>());
       expect(MenuRouter.screenFor('Student Feedback'), isA<FeedbackScreen>());
     });
 

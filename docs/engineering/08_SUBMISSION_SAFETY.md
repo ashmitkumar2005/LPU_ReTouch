@@ -1,20 +1,33 @@
-# 08 — Submission Safety (Phases 05B.1 + 05B.2A)
+# 08 — Submission Safety (Phases 05B.1 + 05B.2A; Phase 05B.2B eligibility note)
 
 Status: **Phase 05B.1 complete and committed** at
 `fb501b97f6b2e8314be58b3d0b5b715786ebf6c6` (`fix: add submission safety guards for hostel OTP
 and leave`). **Phase 05B.2A (quiz submission safety + shared foundation corrections) complete**
 for implementation/automated verification and physical-device preview verification on
-2026-12-21. Phase 05B.2A changes are uncommitted in the working tree on top of
-`fb501b97f6b2e8314be58b3d0b5b715786ebf6c6`.
-Phase 05B.2B–05B.4 and later phases are **NOT STARTED**.
+2026-12-21, and **committed at `7d3c5dd`** (`fix: add quiz submission safety guards`) on top of
+`fb501b9`.
+**Phase 05B.2B (student eligibility, feature audit and menu visibility corrections)** is complete
+for automated verification and uncommitted in the working tree on top of `7d3c5dd`; physical-device
+verification is **PENDING** (no device attached at verification time). Phase 05B.2B is **not**
+another submission-safety migration: it audits role eligibility, adds the pure visibility policy
+and hides confirmed employee/other-role workflows from students. **Attendance rectification
+submission migration is excluded** from 05B.2B: its source and service code are preserved, the
+student attendance edit-calendar entry/aliases are hidden/blocked for students, and browsing
+student attendance makes zero rectification calls. Details:
+`09_STUDENT_FEATURE_ELIGIBILITY.md`.
+Phase 05B.2C (BackToBasics), 05B.3 (financial), 05B.4 (remaining submission screens) and later
+phases are **NOT STARTED**.
 
 Scope executed: reusable per-operation submission guard/outcome foundation (Phase 05B.1) applied
 to `HostelScreen` OTP generation and leave application submission; then Phase 05B.2A hardening of
 shared outcome classification/sanitization (HTTP 408/409 ambiguity and safe server-text
 filtering) and application to `QuizDetailScreen` quiz feedback/answers submission. No other
 screen, authentication/session concurrency, HTTP retry engine, cache format, navigation, theme,
-dependency, API contract or golden change was made. No real OTP, leave application or quiz
-submission was sent; all verification used synthetic fixtures and fake transports.
+dependency, API contract or golden change was made. Phase 05B.2B was a separate authorized
+eligibility/visibility correction phase (no submission handler changes): see
+`09_STUDENT_FEATURE_ELIGIBILITY.md`. No real OTP, leave application, quiz
+submission or rectification request was sent; all verification used synthetic fixtures and fake
+transports.
 
 ---
 
@@ -480,6 +493,30 @@ Physical-device preview verification was completed on the unlocked Xiaomi `23027
 isolated package `com.lputouch.lpu_touch_p05b2a`, fake transport and synthetic scenarios; no
 Flutter/FATAL exceptions occurred, and preview artifacts were cleaned up (see §8).
 
+### Phase 05B.2B automated evidence (2026-12-21; no submission-handler changes)
+
+Starting baseline at `7d3c5dd`: 360 passed / 0 failed / 0 skipped, 23 files; analyzer 0 errors /
+25 warnings / 323 info = 348. Phase 05B.2B added 37 synthetic tests (no live API calls): 28 pure
+policy/routing/Quick Access/persisted-prefs tests in `test/feature_eligibility_test.dart` and 9
+widget tests in `test/feature_eligibility_widget_test.dart` covering attendance view-only/no
+rectification entry or calls, attendance details, feedback ODL absence/no category request,
+dashboard/filtered search/Quick Access settings sanitization and cap, router hidden no-ops and
+visible route regression. Results:
+
+```text
+flutter test
+  -> 397 passed / 0 failed / 0 skipped, 25 files (exit 0)
+flutter analyze
+  -> 346 issues: 0 errors / 23 warnings / 323 info (exit 1 due pre-existing diagnostics; no new)
+git diff --check
+  -> exit 0
+```
+
+The 2 removed warnings are pre-existing `unreachable_switch_case` diagnostics in
+`lib/utils/menu_router.dart` eliminated by removing the duplicate `sittingplan` and
+`studentedurevolution` alias cases. Existing goldens unchanged and passing. Physical-device
+verification is pending; details/rollback are in `09_STUDENT_FEATURE_ELIGIBILITY.md`.
+
 ---
 
 ## 8. Physical-device verification
@@ -568,13 +605,22 @@ Checks performed via adb input + UI hierarchy + logcat:
    `/tmp/opencode/p05b2a_device_verified.txt`; no credentials, tokens, student records or
    sensitive screenshots are included in repository documentation.
 
+### Phase 05B.2B (2026-12-21) — PENDING
+
+`adb devices -l` returned no attached devices at verification time, so no Phase 05B.2B preview
+was installed or run. Production `com.lputouch.lpu_touch` and its data were not touched; no
+preview package remains installed. Verification checklist for when the Xiaomi `23027RAD4I`
+(`ca4e432b`) is attached is in `09_STUDENT_FEATURE_ELIGIBILITY.md` §5 (isolated package, fake
+transport, synthetic fixtures, cleanup, no real data/network).
+
 ---
 
 ## 9. Rollback
 
 Phase 05B.1 is committed at `fb501b97f6b2e8314be58b3d0b5b715786ebf6c6` (on top of Phase 05A
-commit `4435c5a99f90ffd2c0f8b4ba582fad7a27eac69a`). Phase 05B.2A changes are uncommitted in the
-working tree on top of `fb501b97f6b2e8314be58b3d0b5b715786ebf6c6`.
+commit `4435c5a99f90ffd2c0f8b4ba582fad7a27eac69a`). Phase 05B.2A is committed at `7d3c5dd`
+(`fix: add quiz submission safety guards`) on top of `fb501b9`. Phase 05B.2B changes are
+uncommitted in the working tree on top of `7d3c5dd`.
 
 Phase 05B.2A rollback (no dependency, schema, cache format, API contract, navigation, theme or
 golden change; no data migration or device cleanup beyond the preview already removed):
@@ -592,13 +638,24 @@ Historical Phase 05B.1 rollback (if reverting the committed phase itself): resto
 `test/submission_controller_test.dart`, `test/hostel_submission_test.dart` and revert its doc
 sections.
 
+Phase 05B.2B rollback (eligibility/visibility only, no submission foundation touched): on top of
+`7d3c5dd`, restore `lib/utils/menu_router.dart`, `lib/screens/attendance_screen.dart`,
+`lib/screens/feedback_screen.dart`, `lib/services/quick_access_service.dart`,
+`lib/widgets/liquid_search_overlay.dart`, `test/menu_router_test.dart` and
+`test/menu_router_phase_g_test.dart`; delete `lib/utils/feature_eligibility.dart`,
+`test/feature_eligibility_test.dart`, `test/feature_eligibility_widget_test.dart` and
+`09_STUDENT_FEATURE_ELIGIBILITY.md`; revert the Phase 05B.2B doc sections. Preserve unrelated
+untracked files; do not reset/clean.
+
 ---
 
-## 10. Migration checklist for remaining Phase 05B.2–05B.4
+## 10. Migration checklist for remaining Phase 05B.2C–05B.4
 
 Status: **05B.2A (QuizDetailScreen) COMPLETE for implementation/automated + physical-device
-preview verification · remaining 05B.2 subphases NOT STARTED · 05B.3 NOT STARTED · 05B.4 NOT
-STARTED.**
+preview verification and committed at `7d3c5dd` · 05B.2B complete for eligibility/visibility
+automated verification (physical-device verification pending; not a submission migration;
+attendance rectification migration excluded with source/service preserved and hidden from
+students) · remaining 05B.2C (BackToBasics), 05B.3 (financial) and 05B.4 NOT STARTED.**
 Do not begin any remaining subphase without explicit instruction; use the same checklist
 independently for each assigned screen/operation. Do not infer screen assignments from this
 document.
@@ -642,6 +699,10 @@ Per-operation migration steps:
       and this document. If a physical Android device is available, verify with an isolated
       temporary preview package + fake transport + synthetic data and clean up completely.
 
-Known untouched submission areas for future authorized auditing (not an assignment): attendance
-rectification, fee extension/undertaking, mess/laundry, RMS, visitor pass, BackToBasics,
-feedback and other form/action screens. Quiz (`QuizDetailScreen`) was addressed in Phase 05B.2A.
+Known untouched submission areas for future authorized auditing (not an assignment): fee
+extension/undertaking, mess/laundry, RMS, visitor pass, BackToBasics, feedback and other
+form/action screens. Quiz (`QuizDetailScreen`) was addressed in Phase 05B.2A. Attendance
+rectification submission migration is **excluded** by the authorized Phase 05B.2B scope:
+`AttendanceRectificationScreen`/its service remain preserved in code, are hidden from student
+navigation/search/Quick Access/routing, and student attendance browsing issues zero rectification
+requests; no rectification payload or endpoint contract was changed.

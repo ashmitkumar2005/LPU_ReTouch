@@ -11,7 +11,6 @@ import '../widgets/neumorphic_surface.dart';
 import '../widgets/shimmer_loading.dart';
 import 'attendance_detail_screen.dart';
 import '../main.dart';
-import 'attendance_rectification_screen.dart';
 
 class AttendanceScreen extends StatefulWidget {
   const AttendanceScreen({super.key});
@@ -89,21 +88,10 @@ class _AttendanceScreenState extends State<AttendanceScreen> {
                       ),
                     ),
                   ),
-                  InkWell(
-                    onTap: () => Navigator.push(
-                      context,
-                      MaterialPageRoute(
-                        builder: (_) => const AttendanceRectificationScreen(),
-                      ),
-                    ),
-                    borderRadius: BorderRadius.circular(22),
-                    child: const SizedBox(
-                      width: 44,
-                      height: 44,
-                      child: Icon(Icons.edit_calendar_rounded,
-                          color: AppColors.brandOrangeGlow, size: 22),
-                    ),
-                  ),
+                  // Student attendance is view/detail only. The employee
+                  // attendance-rectification workflow is blocked by feature
+                  // eligibility and has no student navigation entry.
+                  const SizedBox(width: 44),
                 ],
               ),
             ),

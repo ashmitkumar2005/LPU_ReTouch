@@ -6,9 +6,66 @@ Severity: **S1** critical data/session risk · **S2** high user-visible defect �
 
 ---
 
+## Phase 05B.2B update — Student eligibility, feature audit and menu visibility corrections (2026-12-21; automated verification complete, physical-device verification pending)
+
+Phase 05B.2B replaces the previously planned attendance-rectification submission migration with
+an evidence-based student eligibility audit and visibility correction. It is uncommitted on top
+of committed Phase 05B.2A (`7d3c5dd`, `fix: add quiz submission safety guards`) and Phase 05B.1
+(`fb501b9`).
+
+- **Centralized policy:** new pure-Dart `lib/utils/feature_eligibility.dart` (no Flutter/storage/
+  network imports) classifies core student, conditional student, shared, faculty/employee, other
+  role (ODL), unverified and application-local workflows plus feedback tabs. Default role is
+  student (no verified stored role flag exists, so none is fabricated and no eligibility network
+  call/startup call was added); unknown titles default `unverified` and visible; conflicting
+  normalized aliases throw. Full evidence matrix is in `09_STUDENT_FEATURE_ELIGIBILITY.md`.
+- **Hidden student workflows:** confirmed faculty/employee workflows — Attendance Rectification
+  (`1399/3670*.js` staff data), Exam Tasks (`2407*.js` exam-duty workflow, no explicit role check
+  documented), Phone Directory (`call-directory` in `3577*.js` staff tabs) — and ODL/other-role
+  workflows — Continue Fee/DEApp (`6549*.js`, ODL dashboard `1025/3786*.js`; includes
+  `student-fee-payment` local alias previously mapped to ODL `ContinueFeeScreen` while official
+  regular `student-fee-payment` module is unimplemented), ODL feedback/categories, ODL dashboard
+  routes — are filtered from student dashboard/catalog, search overlay, Quick Access
+  selection/settings/routing and stale shortcuts. Unverified Inventory (`6489*.js` report, no
+  role gate) and Appointments (`4435*.js`, no role gate) remain visible to avoid destructive
+  hiding.
+- **Attendance rectification migration excluded:** `AttendanceRectificationScreen` and its
+  service code are preserved; student `AttendanceScreen` no longer imports/renders the
+  edit-calendar rectification entry or makes rectification calls while viewing/refreshing
+  attendance, percentages, duty leave or details. Aliases `attendancerectification`,
+  `rectification`, `attendance-rectification`, etc. are blocked from student routing/search/
+  Quick Access.
+- **Feedback:** student/GL/SDC/TD/LT/reference tabs remain visible (conditional student flows);
+  ODL category fetch/UI is gated off for regular students so no `SelectfeedbackCategory` call is
+  made (`lib/screens/feedback_screen.dart`).
+- **Quick Access safety:** `QuickAccessService.init()` reads raw prefs and sanitizes hidden/
+  duplicate/oversized/malformed entries in memory without persisting; `saveItems()`/reset persist
+  sanitized selections; `MenuRouter.filterQuickAccess` matches normalized titles, preserves
+  requested order, dedupes, caps at 8 and safely ignores stale/unknown entries.
+- **Alias conflict fixes:** removed duplicate `studentedurevolution` and conflicting
+  `sittingplan` (`ExamTasksScreen`) cases; `sittingplan` now maps only to `SeatingPlanScreen`.
+- **Tests (+37):** new `test/feature_eligibility_test.dart` (28 policy/routing/Quick Access/
+  persisted-prefs tests, 01–28) and `test/feature_eligibility_widget_test.dart` (9 widget tests,
+  29–37: attendance screen/detail without rectification entry or calls, feedback ODL absence/no
+  request, dashboard hide/non-destructive prefs, search overlay filtering, Quick Access settings
+  filter/persist/8-cap, router hidden no-ops and visible student route regression). Existing
+  router tests updated for hidden student entries while preserving employee/ODL role checks.
+  All fixtures synthetic/fake transport with isolated temporary Hive.
+
+Verification: `flutter test` **397 passed / 0 failed / 0 skipped**, **25 files** (baseline 360/23);
+`flutter analyze` **0 errors / 23 warnings / 323 info = 346** (no new diagnostics; 2 pre-existing
+`unreachable_switch_case` warnings removed by the duplicate-alias cleanup; baseline 348 =
+0/25/323); `git diff --check` clean; both goldens unchanged and passing. Physical-device
+verification **PENDING** — `adb devices -l` returned no attached device at verification time;
+production `com.lputouch.lpu_touch` and data untouched; no preview package remains installed.
+Remaining 05B.2C (BackToBasics), 05B.3 (financial), 05B.4 (remaining submission screens) and
+Phase 06 are **not started**. Details/rollback: `09_STUDENT_FEATURE_ELIGIBILITY.md`.
+
+---
+
 ## Phase 05B.2A update — Quiz submission safety + shared foundation corrections (2026-12-21; implementation/automated/physical-device verification complete)
 
-Phase 05B.2A is built on committed Phase 05B.1 (`fb501b97f6b2e8314be58b3d0b5b715786ebf6c6`).
+Phase 05B.2A is built on committed Phase 05B.1 (`fb501b97f6b2e8314be58b3d0b5b715786ebf6c6`) and is now committed at `7d3c5dd` (`fix: add quiz submission safety guards`).
 It addresses the UI double-tap / unsafe-submission follow-up to finding **D** for
 `QuizDetailScreen` ratings/feedback and answers submission, and applies two narrow shared
 foundation corrections confirmed during review:
@@ -106,9 +163,13 @@ showed the uncertain copy with no auto-retry; form/dates preserved; Check leave 
 only a read-only record fetch and switched tabs; uncertain resubmission dialog warned of
 duplicates, Cancel preserved input and made no request, Submit anyway sent one deliberate request
 and success cleared the form; preview package uninstalled, artifacts removed and real
-`com.lputouch.lpu_touch` untouched. Remaining UI submission screens (attendance, fee, visitor,
+`com.lputouch.lpu_touch` untouched. Remaining UI submission screens (fee, visitor,
 laundry/mess, RMS, BackToBasics, feedback, etc.; quiz was addressed in Phase 05B.2A) are **not
-started** and remain for explicitly authorized 05B.2–05B.4 work; do not begin them automatically.
+started** and remain for explicitly authorized 05B.2C–05B.4 work; do not begin them automatically.
+(Phase 05B.2B was authorized for student eligibility/visibility corrections instead; attendance
+rectification submission migration is excluded and its source/service are preserved while hidden
+from student navigation — see the Phase 05B.2B update above and
+`09_STUDENT_FEATURE_ELIGIBILITY.md`.)
 
 ---
 
