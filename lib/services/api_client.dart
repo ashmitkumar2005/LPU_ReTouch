@@ -65,6 +65,21 @@ class ApiConfig {
   static bool isMobileApiHost(String url) => url.contains('mobileapi.lpu.in');
 }
 
+/// Origin classification for [ApiException].
+///
+/// Kept separate from [ApiException.isNetwork] so callers can distinguish
+/// genuine transient availability failures from cancellations, authentication
+/// failures and unclassified errors.
+enum ApiFailureKind {
+  unknown,
+  timeout,
+  connection,
+  cancelled,
+  http,
+  unauthorized,
+  decode,
+}
+
 /// Normalised failure from the API layer.
 class ApiException implements Exception {
   final String message;
@@ -72,6 +87,7 @@ class ApiException implements Exception {
   final bool isNetwork;
   final bool isSessionExpired;
   final dynamic body;
+  final ApiFailureKind failureKind;
 
   const ApiException(
     this.message, {
@@ -79,6 +95,7 @@ class ApiException implements Exception {
     this.isNetwork = false,
     this.isSessionExpired = false,
     this.body,
+    this.failureKind = ApiFailureKind.unknown,
   });
 
   @override
@@ -112,7 +129,12 @@ class ApiClient {
     final token = await readToken();
     final userId = await readUserId();
     if (token == null || token.isEmpty || userId == null || userId.isEmpty) {
-      throw const ApiException('Not logged in', statusCode: 401);
+      throw const ApiException(
+        'Not logged in',
+        statusCode: 401,
+        isSessionExpired: true,
+        failureKind: ApiFailureKind.unauthorized,
+      );
     }
     return (userId: userId, token: token, deviceId: await readDeviceId());
   }
@@ -246,26 +268,56 @@ class ApiClient {
           continue;
         }
         if (status == 401) {
-          throw ApiException('Session expired', statusCode: 401, isSessionExpired: true);
+          throw const ApiException(
+            'Session expired',
+            statusCode: 401,
+            isSessionExpired: true,
+            failureKind: ApiFailureKind.unauthorized,
+          );
         }
         if (e.type == DioExceptionType.badResponse) {
           throw ApiException(
             'Server error (${status ?? '?'})',
             statusCode: status,
             body: e.response?.data,
+            failureKind: ApiFailureKind.http,
           );
         }
+        if (e.type == DioExceptionType.cancel) {
+          throw ApiException(
+            'Request cancelled',
+            statusCode: status,
+            isNetwork: false,
+            failureKind: ApiFailureKind.cancelled,
+          );
+        }
+        final kind = switch (e.type) {
+          DioExceptionType.connectionTimeout ||
+          DioExceptionType.sendTimeout ||
+          DioExceptionType.receiveTimeout =>
+            ApiFailureKind.timeout,
+          DioExceptionType.connectionError => ApiFailureKind.connection,
+          _ => ApiFailureKind.unknown,
+        };
         throw ApiException(
           'Network error: ${e.message ?? e.type.name}',
           statusCode: status,
           isNetwork: status == null,
+          failureKind: kind,
         );
       }
     }
 
     final status = response.statusCode ?? 0;
     if (status < 200 || status >= 300) {
-      throw ApiException('Server error ($status)', statusCode: status, body: response.data);
+      throw ApiException(
+        'Server error ($status)',
+        statusCode: status,
+        isSessionExpired: status == 401,
+        body: response.data,
+        failureKind:
+            status == 401 ? ApiFailureKind.unauthorized : ApiFailureKind.http,
+      );
     }
 
     final data = _decodeBody(response);
@@ -292,6 +344,7 @@ class ApiClient {
           'Unexpected non-JSON response from server',
           statusCode: response.statusCode,
           body: preview,
+          failureKind: ApiFailureKind.decode,
         );
       }
     }
@@ -315,6 +368,7 @@ class ApiClient {
         'You are not authorized — please sign in again.',
         statusCode: 401,
         isSessionExpired: true,
+        failureKind: ApiFailureKind.unauthorized,
       );
     }
   }

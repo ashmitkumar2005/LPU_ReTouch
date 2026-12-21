@@ -5,6 +5,14 @@ import 'package:hive_flutter/hive_flutter.dart';
 
 import 'cache_record.dart';
 
+/// Injectable persistence failure used only by isolated tests to verify that
+/// callers keep a valid fresh network response when a cache write fails.
+enum CacheWriteFault {
+  serialization,
+  writeException,
+  returnFalse,
+}
+
 /// Hive-backed TTL cache with explicit freshness and retention semantics.
 ///
 /// Public API (kept backward compatible):
@@ -42,6 +50,11 @@ class CacheService {
   Box<String>? _records;
 
   DateTime Function() _clock = DateTime.now;
+
+  /// Test-only fault injection at the cache write boundary. Always null in
+  /// production; reset by isolated tests after each case.
+  @visibleForTesting
+  CacheWriteFault? debugWriteFault;
 
   /// Largest tolerated difference between a record's write timestamp and the
   /// current clock. Anything further in the future is treated as invalid so a
@@ -214,12 +227,21 @@ class CacheService {
       payload: value,
     );
 
+    final writeFault = debugWriteFault;
+    if (writeFault == CacheWriteFault.returnFalse) return false;
+
     String encoded;
     try {
+      if (writeFault == CacheWriteFault.serialization) {
+        throw const FormatException('Injected cache serialization failure');
+      }
       encoded = jsonEncode(record.toEnvelope());
     } catch (_) {
       // Unsupported payload: keep the previous successful entry intact.
       return false;
+    }
+    if (writeFault == CacheWriteFault.writeException) {
+      throw StateError('Injected cache write failure');
     }
 
     await _r.put(key, encoded);

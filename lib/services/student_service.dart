@@ -1,5 +1,7 @@
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart';
+
 import '../models/announcement_models.dart';
 import '../models/attendance_models.dart';
 import '../models/message_models.dart';
@@ -10,6 +12,8 @@ import 'auth_service.dart';
 import 'cache_fetch_result.dart';
 import 'cache_record.dart';
 import 'cache_service.dart';
+
+enum _ScheduleResource { timetable, makeups }
 
 /// Phase A student APIs — attendance, attendance detail, rectification,
 /// timetable, make-up classes, announcements and messages.
@@ -28,6 +32,66 @@ class StudentService {
 
   // ── Cache helper ──────────────────────────────────────────────────────────
 
+  /// Tighten only schedule payload validation; unrelated domain parsers keep
+  /// their existing tolerant handling.
+  static const Set<String> _commonScheduleWrapperKeys = {
+    'data',
+    'result',
+    'items',
+    'rows',
+    'item1',
+  };
+  static const Set<String> _timetableRowKeys = {
+    'AttendanceDay',
+    'WeekDay',
+    'Day',
+    'AttendanceTime',
+    'Description',
+  };
+  static const Set<String> _makeupRowKeys = {
+    'CourseCode',
+    'GroupNo',
+    'AttendanceType',
+    'Category',
+    'LectureTime',
+    'RoomNo',
+    'SectionNo',
+    'MakeupAdjustmentBy',
+    'MakeupAdjustmentDate',
+  };
+
+  /// True only for approved transient availability failures. Auth failures,
+  /// revocations, cancellations, validation/parse failures, cache failures and
+  /// unexpected programming errors must never trigger stale schedule fallback.
+  bool _isEligibleStaleFallback(Object error) {
+    if (error is! ApiException) return false;
+    if (error.isSessionExpired) return false;
+    final status = error.statusCode;
+    if (status == 401 || status == 403) return false;
+    if (status != null) {
+      return status == 500 || status == 502 || status == 503 || status == 504;
+    }
+    return error.failureKind == ApiFailureKind.timeout ||
+        error.failureKind == ApiFailureKind.connection;
+  }
+
+  /// Ensures stale data is never delivered after the current account changed.
+  /// Only runs on the failed-fetch fallback path, not during normal rendering.
+  Future<bool> _sameCacheAccount(String key, String name) async {
+    try {
+      return await _api.cacheKey(name) == key;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Sanitised persistence diagnostic: logical name and error type only.
+  void _logCachePersistenceFailure(String name, {Object? error}) {
+    final detail =
+        error == null ? 'set returned false' : '${error.runtimeType}';
+    debugPrint('[CACHE] Failed to persist "$name" ($detail)');
+  }
+
   /// Decodes cached raw rows strictly. Cache writes always store a list of
   /// map rows; anything else is corrupt and must not be served as an empty or
   /// partial schedule.
@@ -45,10 +109,11 @@ class StudentService {
   /// Caches the raw JSON list produced by [fetchRaw] under a per-user key and
   /// parses it with [parse] on both fresh and cached reads.
   ///
-  /// When a normal (non-forced) refresh fails and the entry is still inside
-  /// its retention window, retained stale data is returned instead of throwing.
-  /// Permanently expired, invalid or non-retained entries are never served.
-  /// Forced refreshes never read cache, including stale entries.
+  /// When a normal (non-forced) fetch fails with an eligible transient
+  /// availability error and the entry is still inside its retention window,
+  /// retained stale data is returned instead of throwing. Auth failures,
+  /// cancellations, validation/parse errors, cache failures and non-retained
+  /// entries never reach that path. Forced refreshes never read cache.
   Future<CacheFetchResult<T>> _cachedListWithMeta<T>(
     String name,
     Duration ttl,
@@ -73,13 +138,15 @@ class StudentService {
       }
     }
 
+    final List<Map<String, dynamic>> freshRows;
+    final T parsed;
     try {
-      final fresh = await fetchRaw();
-      final parsed = parse(fresh);
-      await _cache.set(key, fresh, ttl: ttl);
-      return CacheFetchResult<T>(parsed);
+      freshRows = await fetchRaw();
+      parsed = parse(freshRows);
     } catch (error) {
       if (forceRefresh) rethrow;
+      if (!_isEligibleStaleFallback(error)) rethrow;
+      if (!await _sameCacheAccount(key, name)) rethrow;
 
       // Stale-on-error fallback: only retained (stale, not expired/invalid)
       // entries are eligible. Non-opted domains have retention == freshness,
@@ -89,9 +156,9 @@ class StudentService {
         final rows = _decodeCachedRows(retained.value);
         if (rows != null && (isValidRows?.call(rows) ?? true)) {
           try {
-            final parsed = parse(rows);
+            final staleParsed = parse(rows);
             return CacheFetchResult<T>(
-              parsed,
+              staleParsed,
               isStale: true,
               writtenAt: retained.writtenAt,
             );
@@ -103,6 +170,17 @@ class StudentService {
       }
       rethrow;
     }
+
+    // Persistence is best-effort: a valid fresh network response must still be
+    // returned when caching fails, and must never be replaced by older stale
+    // data or turned into an artificial network failure.
+    try {
+      final stored = await _cache.set(key, freshRows, ttl: ttl);
+      if (!stored) _logCachePersistenceFailure(name);
+    } catch (error) {
+      _logCachePersistenceFailure(name, error: error);
+    }
+    return CacheFetchResult<T>(parsed);
   }
 
   Future<T> _cachedList<T>(
@@ -230,33 +308,154 @@ class StudentService {
 
   // ── Timetable & make-up adjustments ───────────────────────────────────────
 
-  /// Validates that a collection endpoint returned rows (or a legitimate
-  /// empty list/wrapper). Rejects non-collection and malformed payloads before
-  /// they can be parsed as a successful empty result or overwrite good cache.
-  List<Map<String, dynamic>> _validatedRows(dynamic data, String label) {
-    if (data is List) {
-      if (data.isEmpty) return const [];
-      final rows = asMapList(data);
-      if (rows.isEmpty) {
+  bool _hasExplicitFailureFlag(Map<String, dynamic> map) {
+    for (final key in const ['Error', 'error']) {
+      final value = map[key];
+      if (value != null && value.toString().trim().isNotEmpty) return true;
+    }
+    for (final key in const ['success', 'Success', 'ok', 'Ok']) {
+      final value = map[key];
+      if (value == false) return true;
+      if (value is String && value.trim().toLowerCase() == 'false') return true;
+    }
+    final status = map['status'] ?? map['Status'];
+    if (status != null) {
+      final value = status.toString().trim().toLowerCase();
+      if (const {
+        'error',
+        'failed',
+        'failure',
+        'fail',
+        'maintenance',
+        'unavailable',
+      }.contains(value)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  bool _isFailureMessageEnvelope(Map<String, dynamic> map) {
+    final message = map['message'] ?? map['Message'] ?? map['msg'];
+    if (message is! String) return false;
+    final lower = message.toLowerCase();
+    return const [
+      'service unavailable',
+      'unavailable',
+      'maintenance',
+      'failed',
+      'failure',
+      'error',
+    ].any(lower.contains);
+  }
+
+  bool _looksLikeScheduleRow(
+    Map<String, dynamic> map,
+    _ScheduleResource resource,
+  ) {
+    final keys =
+        resource == _ScheduleResource.timetable ? _timetableRowKeys : _makeupRowKeys;
+    for (final key in keys) {
+      if (map.containsKey(key) && map[key] != null) return true;
+    }
+    return false;
+  }
+
+  bool _areValidScheduleRows(
+    List<Map<String, dynamic>> rows,
+    _ScheduleResource resource,
+  ) {
+    if (rows.isEmpty) return true;
+    var sawValidRow = false;
+    for (final row in rows) {
+      if (isErrorRow(row)) continue;
+      if (!_looksLikeScheduleRow(row, resource)) return false;
+      sawValidRow = true;
+    }
+    return sawValidRow;
+  }
+
+  bool _isScheduleWrapperKey(String key, _ScheduleResource resource) {
+    final lower = key.toLowerCase();
+    if (_commonScheduleWrapperKeys.contains(lower)) return true;
+    if (resource == _ScheduleResource.timetable) {
+      return lower == 'studenttimetableforserviceresult';
+    }
+    return lower == 'getmakeupandadjustmentforstudentsresult';
+  }
+
+  List<Map<String, dynamic>> _validateRowCollection(
+    List<dynamic> data,
+    _ScheduleResource resource,
+    String label,
+  ) {
+    if (data.isEmpty) return const [];
+    final maps = <Map<String, dynamic>>[];
+    for (final item in data) {
+      final map = asMap(item);
+      if (map == null) {
         throw ApiException('Malformed $label response');
       }
-      return rows;
+      maps.add(map);
+    }
+    // Mixed UMS error rows are dropped; error-only collections are rejected.
+    final rows = maps.where((row) => !isErrorRow(row)).toList();
+    if (rows.isEmpty) {
+      throw ApiException('$label request failed');
+    }
+    for (final row in rows) {
+      if (!_looksLikeScheduleRow(row, resource)) {
+        throw ApiException('Malformed $label response');
+      }
+    }
+    return rows;
+  }
+
+  /// Validates a schedule response against verified timetable/makeup shapes.
+  /// Accepts a JSON list (including a successful empty list), a single row
+  /// map, or a recognised wrapper containing a list. Rejects arbitrary
+  /// metadata objects, explicit failure envelopes (including empty nested
+  /// lists), non-map entries, and unknown containers instead of losing rows
+  /// during normalization or treating malformed payloads as empty schedules.
+  List<Map<String, dynamic>> _validatedRows(
+    dynamic data,
+    _ScheduleResource resource,
+    String label,
+  ) {
+    if (data is List) {
+      return _validateRowCollection(data, resource, label);
     }
     if (data is Map) {
-      if (data.isEmpty) {
-        throw ApiException('Malformed $label response');
+      final map = asMap(data)!;
+      if (_hasExplicitFailureFlag(map)) {
+        throw ApiException('Failed $label response');
       }
-      for (final value in data.values) {
-        if (value is List) {
-          if (value.isEmpty) return const [];
-          final rows = asMapList(value);
-          if (rows.isEmpty) {
-            throw ApiException('Malformed $label response');
-          }
-          return rows;
+      if (_looksLikeScheduleRow(map, resource)) {
+        return _validateRowCollection([map], resource, label);
+      }
+      if (_isFailureMessageEnvelope(map)) {
+        throw ApiException('Failed $label response');
+      }
+      final wrapperKeys = <String>[];
+      for (final entry in map.entries) {
+        if (!_isScheduleWrapperKey(entry.key.toString(), resource)) continue;
+        if (entry.value is! List) {
+          throw ApiException('Malformed $label response');
         }
+        wrapperKeys.add(entry.key.toString());
       }
-      return [asMap(data)!];
+      if (wrapperKeys.length != 1) {
+        throw ApiException(
+          wrapperKeys.isEmpty
+              ? 'Unsupported $label response'
+              : 'Ambiguous $label response',
+        );
+      }
+      return _validateRowCollection(
+        map[wrapperKeys.single] as List,
+        resource,
+        label,
+      );
     }
     throw ApiException('Unexpected $label response');
   }
@@ -274,15 +473,16 @@ class StudentService {
       () async {
         final data = await _api.get('/StudentTimeTableForService',
             order: ParamOrder.userIdTokenDeviceId);
-        final rows = _validatedRows(data, 'timetable');
-        if (rows.isNotEmpty && rows.every(isErrorRow)) {
-          throw const ApiException('Timetable request failed');
-        }
-        return rows;
+        return _validatedRows(
+          data,
+          _ScheduleResource.timetable,
+          'timetable',
+        );
       },
-      (rows) => rows,
+      (rows) => rows.where((row) => !isErrorRow(row)).toList(),
       forceRefresh: forceRefresh,
-      isValidRows: (rows) => !(rows.isNotEmpty && rows.every(isErrorRow)),
+      isValidRows: (rows) =>
+          _areValidScheduleRows(rows, _ScheduleResource.timetable),
     );
   }
 
@@ -305,15 +505,15 @@ class StudentService {
       () async {
         final data = await _api.get('/GetMakeupandAdjustmentforStudents',
             order: ParamOrder.tokenDeviceIdUserId);
-        final rows = _validatedRows(data, 'make-up');
-        if (rows.isNotEmpty && rows.every(isErrorRow)) {
-          throw const ApiException('Make-up request failed');
-        }
-        return rows.where((r) => !isErrorRow(r)).toList();
+        return _validatedRows(data, _ScheduleResource.makeups, 'make-up');
       },
-      (rows) => rows.map(MakeupClass.fromJson).toList(),
+      (rows) => rows
+          .where((row) => !isErrorRow(row))
+          .map(MakeupClass.fromJson)
+          .toList(),
       forceRefresh: forceRefresh,
-      isValidRows: (rows) => !(rows.isNotEmpty && rows.every(isErrorRow)),
+      isValidRows: (rows) =>
+          _areValidScheduleRows(rows, _ScheduleResource.makeups),
     );
   }
 

@@ -6,6 +6,63 @@ Severity: **S1** critical data/session risk · **S2** high user-visible defect �
 
 ---
 
+## Phase 04C update — Cache correctness hardening (2026-12-21, implementation/automated/physical verification complete)
+
+Targeted repair after independent review of Phase 04A/04B; no new cache format, retention
+duration, dependency, visual change, golden, HTTP retry redesign or later-phase work.
+
+**Confirmed and fixed defects:**
+- `StudentService._cachedListWithMeta` previously caught network, validation, programming and
+  cache-write failures together and could serve stale data after any of them. It now separates
+  network fetch/parse from cache persistence, classifies failures via `ApiException.failureKind`
+  (`unknown`, `timeout`, `connection`, `cancelled`, `http`, `unauthorized`, `decode` in
+  `api_client.dart`), and falls back only for approved transient availability failures
+  (status `500/502/503/504`, or status-null `timeout`/`connection`). HTTP 401/403, session
+  expiry/revocation (`QuitApp`), logged-out state, cancellations, programming errors, decode/
+  validation failures and cache-persistence errors never trigger stale fallback.
+- Fallback re-verifies `_sameCacheAccount(key, name)` (cache key still matches the current
+  account via `ApiClient.cacheKey`) after the failed fetch; account mismatch rejects fallback.
+- Cache persistence is best-effort after a valid fresh parse: if serialization fails, `set()`
+  throws or returns `false`, the fresh result is still returned (`isStale=false`,
+  `writtenAt=null`), the previous cache record is left intact where storage permits, and no
+  stale substitution or extra network attempt occurs. Diagnostics log only the logical cache
+  name and error runtime type (`[CACHE] Failed to persist "timetable" (StateError)`).
+- Schedule response validation is now resource-specific for `timetable`/`makeups` and applies
+  to fresh network data, fresh cached payloads and retained stale payloads. It rejects
+  arbitrary metadata/error envelopes and failure flags, unsupported/ambiguous wrappers,
+  scalar/non-map collections, non-schedule maps, invalid mixed entries, error-only collections
+  and malformed single records; it preserves `[]`, recognised wrapped empties, verified rows
+  (including `AttendanceDay: NA` placeholders and 9-field makeups/dates), `WeekDay` variants,
+  verified single-record maps, placeholder-only schedules, informational fields and mixed
+  collections only when valid rows remain after dropping error rows.
+- `CacheService` gained a test-only `@visibleForTesting debugWriteFault` seam
+  (`CacheWriteFault.serialization/writeException/returnFalse`) used with isolated Hive; no
+  production storage behavior changed.
+- Corrected the pending Phase 04B expired-announcement device check using an isolated synthetic
+  preview APK (`com.lputouch.lpu_touch_p04c`, fake transport, controlled clocks) on the Xiaomi
+  `23027RAD4I` (Android 15/API 35, serial `ca4e432b`): all five required device checks passed
+  (expired announcements rejected, retained stale timetable served on 500, 401/403 rejected,
+  fresh response survived injected cache-write failure and displayed in `TimetableScreen`,
+  recovery refresh updated data and cleared stale notice). Preview package/artifacts removed;
+  `com.lputouch.lpu_touch` untouched.
+
+Verification: **30 new tests** in `test/offline_schedule_fallback_test.dart` (46 total in file)
+covering eligibility, cache persistence failures, schedule validation and account safety;
+full suite **235 passed / 0 failed / 0 skipped**, 18 files; analyzer **0 errors / 25 warnings /
+323 info = 348** (one old info removed by `const ApiException`, no new diagnostics); goldens
+unchanged. Cache suites separately green: `cache_lifecycle_test.dart` 45,
+`offline_schedule_fallback_test.dart` 46, `production_schedule_cache_test.dart` 7,
+`schedule_freshness_test.dart` 12, `schedule_refresh_test.dart` 21. Detailed rules, matrix and
+rollback are in `06_CACHE_ARCHITECTURE.md` §18 and `PROJECT_PROGRESS.md`.
+
+Remaining limits: full session-generation concurrency/refresh replay is Phase 06; account-scoped
+auth globals (`profile`, `bearer_token`, `student_qr`) and legacy auth-key scoping are Phase 07;
+global request deduplication is Phase 08; shared repository is Phase 09; bounded cache eviction
+is Phase 11; broad legacy `AuthService` wrapper `print`/`return null` behavior (N-12/G) remains
+otherwise unchanged.
+
+---
+
 ## Phase 03 update — Manual refresh repair (2026-12-21, implementation/automated/physical verification complete)
 
 Finding **B is resolved**. `AuthService.fetchTimetable` and `AuthService.fetchMakeupAdjustments`
@@ -214,7 +271,7 @@ No `unused_local_variable` for imports beyond the above. There are **no** compil
 | N-02 | `sessionRefreshes` is incremented after silent re-login but **never listened to**; screens keep showing stale/error state after a refresh | `auth_service.dart:47,70,98`; grep shows no consumer in `lib/` | S2 |
 | N-03 | Session-expired HTTP 200 responses reject the original request with synthetic `DioException` instead of replaying it; `ApiClient._execute` then surfaces "Server error" to screens | `auth_service.dart:69-78`; `api_client.dart:232-262` | S2 |
 | N-04 | `validateSession()` returns `false` on network failure, so launching offline with a valid stored session routes straight to `LoginScreen` (no offline/cache-first session restore) | `auth_service.dart:619-656` (return false at `:653`); `main.dart:130-146` | S2 |
-| N-05 | `_cachedList` has no stale-on-error fallback: `get()` miss/failure throws even when `getStale()` would have data; combined with C this removes offline/degraded operation | `student_service.dart:31-48`; `cache_service.dart:65-84` | S2 (**resolved, Phase 04B**; `_cachedListWithMeta` falls back only on non-forced failure and only to `CacheState.stale` retained data for timetable/makeups, validates/parses before returning, never serves expired/invalid/non-opted data; screens label saved data with timestamp notice; forced refresh still bypasses cache) |
+| N-05 | `_cachedList` has no stale-on-error fallback: `get()` miss/failure throws even when `getStale()` would have data; combined with C this removes offline/degraded operation | `student_service.dart:31-48`; `cache_service.dart:65-84` | S2 (**resolved, Phase 04B; hardened Phase 04C**; `_cachedListWithMeta` falls back only on non-forced eligible transient failures and only to `CacheState.stale` retained account-matched valid schedule data; auth/session/403/401/cancellation/validation/cache-write failures never fall back; fresh result survives cache persistence failure; screens label saved data with timestamp notice; forced refresh still bypasses cache) |
 | N-06 | `NotificationService.refresh()` triggers full `fetchAnnouncements()` + `fetchMyMessages()` on **every** Dashboard creation (each return to Home recreates Dashboard via `pushReplacement`), and `seen_*` lists are never account-scoped; `clearAll()` unused | `dashboard_screen.dart:92, 110-113`; `notification_service.dart:23-58,99-105`; `main.dart:373` | S2 |
 | N-07 | No app lifecycle observer anywhere: no `WidgetsBindingObserver`/`didChangeAppLifecycleState`; timers (`quiz_screen.dart:354`, `back_to_basics_screen.dart:633`) and animations keep running while backgrounded; no foreground resume refresh | grep across `lib/` returns nothing | S3 |
 | N-08 | `CacheService.set` writes data/ts/ttl in three separate Hive operations, no atomicity and no size cap/LRU; a crash between writes leaves orphaned data or metadata; `invalidateAll()` clears all users' caches only on logout/settings | `cache_service.dart:55-59,101-104` | S3 (**partially resolved, Phase 04A**; one versioned record per key = single Hive `put` in `lpu_cache_records`; legacy read in place and removed on rewrite/invalidate; failed serialization/null leaves old data intact; no size cap/LRU yet — Phase 11; Hive durability only, no app-level transaction claimed) |

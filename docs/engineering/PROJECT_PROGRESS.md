@@ -1,8 +1,10 @@
 # PROJECT PROGRESS — LPU ReTouch architectural stabilization (24 phases)
 
-Last updated: **Phase 04 (04A + 04B) implementation and automated verification complete (2026-12-21)**.
+Last updated: **Phase 04C cache-correctness hardening complete (automated + physical-device verification, 2026-12-21)**.
 Phase 01 baseline commit: `b79d7ccc8a175350f072e451f02569f6c0c88d88` (branch `main`, tracked tree clean at that point).
-Phase 04 base commit: `cbbb58fa3dcfd09a348618b50a283720a5f60e16` (branch `main`, tracked tree clean at that point; Phase 04 changes are uncommitted in the working tree).
+Phase 04A/04B base commit: `cbbb58fa3dcfd09a348618b50a283720a5f60e16`. Phase 04C reviewed base
+commit: `abd38919bf82adaf31b19d20ca9596671d35936b` (latest local commit; Phase 04C changes are
+uncommitted in the working tree on top of it).
 Authoritative reference for all future phases: this `docs/engineering/` directory.
 
 **Rule for future agents:** update this file at the end of every phase; preserve existing
@@ -15,13 +17,14 @@ or tests. Make minimal targeted edits consistent with surrounding code. Run `flu
 ## Status checklist
 
 Legend: `[x]` complete · `[~]` in progress · `[ ]` not started · `[!]` blocked.
-Phases 01–04 are complete (Phase 04A and Phase 04B both have automated verification; on-device preview verification passed the stale Dashboard, stale Timetable + forced-refresh, and permanently-expired checks; the sensitive-domain on-device check was invalid in the harness and remains covered by automated tests). Do not begin Phase 05 without explicit instruction.
+Phases 01–04C are complete. Phase 04C hardened stale-fallback eligibility, separated cache persistence failures from network success, strengthened schedule response validation and verified account/session safety with automated tests plus corrected on-device checks; the predecessor Phase 04B preview checks remain historical and Phase 04C completed its pending corrected sensitive-domain check on the Xiaomi device. Do not begin Phase 05 without explicit instruction.
 
 - [x] **01 Project baseline** — COMPLETE
 - [x] **02 Demo data removal** — COMPLETE
 - [x] **03 Manual refresh repair** — COMPLETE (automated + physical-device verification)
 - [x] **04A Cache storage and lifecycle foundation** — COMPLETE (automated + physical-device verification)
-- [x] **04B Stale-data fallback and offline schedule recovery** — COMPLETE (automated + partial physical-device verification; sensitive-domain check covered by automated tests only)
+- [x] **04B Stale-data fallback and offline schedule recovery** — COMPLETE (automated + partial physical-device verification historically; corrected pending device check completed in Phase 04C)
+- [x] **04C Cache correctness hardening** — COMPLETE (automated + physical-device verification)
 - [ ] 05 HTTP retry safety
 - [ ] 06 Authentication concurrency
 - [ ] 07 Credential and account isolation
@@ -598,6 +601,163 @@ the Phase 04B edits in `student_service.dart`, `auth_service.dart`, the two sche
 `schedule_notice.dart` and the two fake test updates. Phase 04A cache format and docs remain
 intact; no dependency/schema change is involved.
 
+## Phase 04C — Cache correctness hardening (COMPLETE; automated + physical-device verification 2026-12-21)
+
+**Scope executed:** targeted corrective hardening following independent review of Phase 04A/04B.
+No new cache format, retention duration, dependency, UI/design change, golden change, HTTP retry
+redesign, authentication concurrency redesign, request deduplication or shared repository was
+introduced. No later phase or unrelated file was changed.
+
+**Confirmed corrective findings:**
+1. `StudentService._cachedListWithMeta` wrapped network fetch, response validation/parsing and
+   cache persistence in one broad `catch`; any failure after a non-forced request could qualify
+   for stale fallback, including auth failures, cancellations, validation errors, programming
+   exceptions and cache write errors.
+2. The fallback did not re-check that the cache key still belonged to the current account after
+   the failed fetch.
+3. A cache persistence exception/false return could turn a valid fresh network response into a
+   stale substitute or a synthetic failure; cache writes were coupled to network success.
+4. `_validatedRows` accepted any non-empty map as a single row and selected the first arbitrary
+   list-valued property, allowing metadata objects/unsupported envelopes to become misleading
+   successful schedule results.
+5. Fresh cached payloads were decoded but not validated against the same schedule resource shape
+   before parsing/serving.
+6. Phase 04B's corrected expired-announcement device check remained pending because its harness
+   returned HTTP 200 `[]` instead of failure and a reinstall was then blocked by MIUI.
+
+**Implementation changes:**
+- `lib/services/api_client.dart`: added backward-compatible `ApiFailureKind` and an optional
+  `failureKind` field on `ApiException` (`unknown`, `timeout`, `connection`, `cancelled`,
+  `http`, `unauthorized`, `decode`). Timeouts, connection errors, cancellations, 401/session
+  expiry, non-2xx HTTP statuses and non-JSON decode errors are classified explicitly without
+  changing existing retry behaviour. Missing credentials now map to unauthorized/session expired.
+- `lib/services/student_service.dart`:
+  - Added explicit `_isEligibleStaleFallback(error)` predicate and separate fetch/parse vs cache
+    persistence handling in `_cachedListWithMeta`.
+  - Fallback remains only for non-forced requests, only for approved transient availability
+    errors, only when `_sameCacheAccount(key, name)` confirms the request account still owns the
+    key, only when the retained lookup state is `stale` (inside domain retention), and only after
+    strict cached-row decoding plus resource validation/parsing.
+  - Added sanitized cache persistence diagnostics (logical name + error runtime type only; no
+    payload, credentials, URLs or PII) and debug-friendly `debugPrint`; a failed write is
+    best-effort and never changes the returned fresh result or triggers extra network attempts.
+  - Strengthened resource-specific `_validatedRows` for timetable/makeups and reused
+    `_areValidScheduleRows` for fresh cached and retained stale payloads.
+- `lib/services/cache_service.dart`: added `CacheWriteFault` and an `@visibleForTesting`
+  `debugWriteFault` seam to inject serialization failure, write exception or false return from
+  `set()` in isolated tests only. Production cache policy, envelope format and storage layout are
+  unchanged.
+- `test/offline_schedule_fallback_test.dart`: extended by 30 targeted regression tests (16
+  historical tests preserved; 46 total in file).
+
+**Stale fallback eligibility matrix:**
+
+| Failure/condition | Classification | Stale fallback? |
+|---|---|---|
+| Connection unavailable (`connectionError`, status null) | `ApiFailureKind.connection` | Yes, only normal request + retained policy + account match + valid payload |
+| Connection/send/receive timeout (status null) | `ApiFailureKind.timeout` | Yes under the same safeguards |
+| HTTP 500 / 502 / 503 / 504 | `ApiException` `http` with approved status | Yes under the same safeguards |
+| HTTP 401 / missing credentials / expired session | `unauthorized` + `isSessionExpired=true` | **No** |
+| HTTP 403 | `http` with status 403 | **No** |
+| Explicit `QuitApp: Yes` revocation / forced logout | `unauthorized` + `isSessionExpired=true` | **No** |
+| Logged-out state / no credentials | `unauthorized` (401) | **No** |
+| Cancelled request | `ApiFailureKind.cancelled` (not `isNetwork`) | **No** |
+| Unexpected programming exception | Non-`ApiException` | **No** |
+| Response validation/parsing/decode failure | `ApiException` unknown/decode or parser error | **No** |
+| Cache persistence exception or `set()` false | Caught after successful fetch | **No fallback; fresh result returned** |
+| Account mismatch after failed fetch | `_sameCacheAccount` false | **No** |
+| Permanently expired / invalid / missing retained cache | Lookup state not `stale` or decode/validation fails | **No** |
+| `forceRefresh: true` | Cache reads skipped entirely | **No** |
+| Non-opted domain (announcements, attendance, messages, profile, sensitive keys) | Retention == freshness, no stale window | **No** |
+
+**Authentication/session safety:** stale fallback is never used for HTTP 401/403, session
+expiry, revocation (`QuitApp`), logged-out state or account mismatch. The fallback path compares
+the original request key with `ApiClient.cacheKey(name)` before returning retained data; this
+check runs only after a failed fetch, not on normal cache hits, UI builds or frames. Residual
+cross-session limitations are explicit: this is not the Phase 06 single-flight refresh/session
+generation redesign and does not scope the global auth keys (`profile`, `bearer_token`,
+`student_qr`) that remain Phase 07 work.
+
+**Cache persistence failure handling:** network fetch and parsing finish before persistence is
+attempted. If serialization fails, `set()` throws or `set()` returns `false`, the valid parsed
+fresh response is still returned with `isStale=false`/`writtenAt=null`; the previous valid cache
+entry is left untouched where storage permits; no artificial network error or stale substitution
+is produced; no automatic retry is added; no UI warning banner is added. Diagnostics contain
+only the logical cache name and error type.
+
+**Schedule validation rules:** validation is resource-specific for `timetable` and `makeups` and
+runs on fresh network responses, fresh cached payloads and retained stale payloads. Accepted:
+`[]`, recognised wrapped empty lists, verified timetable rows (`AttendanceDay`/`Day`/`WeekDay`/
+`AttendanceTime`/`Description`, including `AttendanceDay: NA` placeholder rows), verified makeup
+rows (the nine documented fields and supported `MakeupAdjustmentDate` forms), verified
+single-record maps, placeholder-only schedules and legitimate responses with additional
+informational fields. Rejected: arbitrary metadata objects (e.g. `message`/`success:false`,
+`status:maintenance`/`code:503`), error-only collections, invalid scalar collections, unsupported
+wrappers (only established schedule wrapper keys such as service-specific `...Result`, `data`,
+`result`, `items`, `rows`, `item1` are recognised; ambiguous multiple wrappers rejected),
+explicit failure envelopes even with empty nested lists, and collections that silently lose
+invalid entries. Mixed valid/invalid records are not silently truncated: non-map entries or
+non-schedule maps reject the response; mixed error rows are dropped only when at least one valid
+schedule row remains, while error-only collections are rejected. Malformed responses never
+overwrite previously valid cache entries.
+
+**Automated verification:**
+- Baseline before Phase 04C: `flutter test` **205 passed / 0 failed / 0 skipped**, 18 files;
+  `flutter analyze` **0 errors / 25 warnings / 324 info = 349**.
+- After Phase 04C: `flutter test` **235 passed / 0 failed / 0 skipped**, 18 files (+30 tests in
+  `test/offline_schedule_fallback_test.dart`); both goldens pass unchanged.
+- Cache-focused suites separately: `cache_lifecycle_test.dart` 45, `offline_schedule_fallback_test.dart`
+  46, `production_schedule_cache_test.dart` 7, `schedule_freshness_test.dart` 12,
+  `schedule_refresh_test.dart` 21 — all pass.
+- `flutter analyze` after Phase 04C: **0 errors / 25 warnings / 323 info = 348** (no new
+  diagnostics; one existing `prefer_const_constructors` info removed by using `const
+  ApiException` in `api_client.dart`).
+- New tests cover all Phase 04C eligibility, cache-persistence, validation, account/session and
+  regression-preservation requirements without duplicating existing Phase 03/04B coverage.
+
+**Physical-device verification — COMPLETE (2026-12-21):** On the connected Xiaomi `23027RAD4I`
+(Android 15 / API 35, serial `ca4e432b`, 1080×2400), an isolated preview APK with separate
+`applicationId` `com.lputouch.lpu_touch_p04c` and label `LPU P04C Preview` used the real
+`CacheService`/Hive boxes and real `AuthService`/`StudentService`/`ApiClient`/`TimetableScreen`
+path with a fake Dio transport, synthetic credentials/rows and controlled clocks. All five
+required checks passed:
+1. Expired announcements were not returned as retained fallback (`expired_announcements_no_fallback=true`).
+2. Eligible expired-but-retained timetable was returned during simulated failure (`retained_timetable_fallback=true`).
+3. HTTP 401 and HTTP 403 did not produce stale schedule fallback (`401_no_fallback=true`, `403_no_fallback=true`).
+4. A valid fresh response survived an injected cache write exception, remained visible in the
+   actual Timetable UI, and the previous valid stale cache entry was preserved (`fresh_survives_cache_failure=true`,
+   `fresh_visible=true`).
+5. Successful network recovery updated visible timetable data, wrote fresh cache and cleared
+   stale indicators (`stale_indicator_before=true`, `fresh_visible_after_recovery=true`,
+   `stale_indicator_cleared=true`, `fresh_cache_after_recovery=true`).
+No `FATAL EXCEPTION`, `E/flutter` or unhandled exception lines appeared in the checked logcat.
+The preview package was uninstalled and the temporary preview copy/APK/build artifacts were
+removed; the real `com.lputouch.lpu_touch` package and its data were untouched. Evidence log:
+`/tmp/opencode/phase04c_device_log.txt`.
+
+**Remaining limitations / deferred work:**
+- Account identity is checked only at fallback time via the account-scoped cache key; full
+  session-generation concurrency/replay remains Phase 06 and account-scoped auth globals remain
+  Phase 07.
+- Global request deduplication/coordination remains Phase 08; shared schedule repository remains
+  Phase 09.
+- Bounded cache eviction/size limits remain Phase 11; Hive durability still does not claim
+  application-level crash atomicity.
+- Existing broad `AuthService` wrapper logging/`return null` behaviour (N-12/G) is not redesigned
+  here; Phase 04C only added sanitized diagnostics for cache persistence failures.
+- No stale-while-revalidate UI, retry policy change, performance optimization or unrelated
+  cleanup was added.
+
+**Files modified (Phase 04C):** `lib/services/api_client.dart`, `lib/services/cache_service.dart`,
+`lib/services/student_service.dart`, `test/offline_schedule_fallback_test.dart`, plus this
+documentation (`PROJECT_PROGRESS.md`, `02_ISSUE_REGISTER.md`, `04_TEST_BASELINE.md`,
+`06_CACHE_ARCHITECTURE.md`).
+
+**Rollback:** revert the four Phase 04C source/test files to base commit `abd3891` (preserving
+unrelated untracked files); no dependency, golden, database schema or cache-record format change
+is involved, so existing Phase 04A/04B cache data remains valid and no device cache clear is
+required. Remove the Phase 04C doc sections or revert the docs to their Phase 04B state.
+
 ## Phase 05 — HTTP retry safety (NOT STARTED)
 
 - **Goal:** never automatically retry non-idempotent mutations; make retry policy explicit.
@@ -849,13 +1009,14 @@ intact; no dependency/schema change is involved.
 ## Handoff protocol for next agent
 
 1. Read `docs/engineering/00_PROJECT_BASELINE.md`, `02_ISSUE_REGISTER.md`, and this file.
-2. Verify git state: `git status --porcelain`. Phase 04A changes are uncommitted on `main` on top
-   of `cbbb58f` (Phase 03). Preserve unrelated untracked files; do not reset/clean.
+2. Verify git state: `git status --porcelain`. Phase 04C changes are uncommitted on `main` on top
+   of `abd3891` (reviewed Phase 04A/04B base). Preserve unrelated untracked files; do not
+   reset/clean.
 3. Re-run `flutter analyze` and `flutter test` before changes and record counts (current
-   baseline after Phase 04: 0 errors / 25 warnings / 324 info; 205 pass). Phase 04A
-   physical-device verification is complete; Phase 04B has automated verification plus partial
-   on-device preview verification (stale Dashboard/Timetable, forced refresh, expiry); its
-   sensitive-domain check is covered by automated tests only.
+   baseline after Phase 04C: 0 errors / 25 warnings / 323 info = 348; 235 pass across 18 files).
+   Phase 04A physical verification is complete; Phase 04B historical device checks are partial;
+   Phase 04C completed the corrected pending expired-announcement/no-fallback and cache-write
+   checks on device. Phase 05 has not started.
 4. Execute only the next explicitly approved phase; keep changes minimal; add tests in the same
    phase for the matrix in `04_TEST_BASELINE.md`; update `PROJECT_PROGRESS.md` and relevant docs.
 5. If device measurements are needed, ensure the Xiaomi 23027RAD4I is unlocked and awake; use a

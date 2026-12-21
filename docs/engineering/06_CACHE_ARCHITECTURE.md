@@ -1,11 +1,14 @@
-# 06 — Cache Architecture (Phases 04A + 04B)
+# 06 — Cache Architecture (Phases 04A + 04B + 04C)
 
-Recorded: 2026-12-21. Phases: **04A — Cache storage and lifecycle foundation** and
-**04B — Stale-data fallback and offline schedule recovery**.
-Base commit: `cbbb58fa3dcfd09a348618b50a283720a5f60e16` (branch `main`).
+Recorded: 2026-12-21. Phases: **04A — Cache storage and lifecycle foundation**,
+**04B — Stale-data fallback and offline schedule recovery**, and **04C — Cache correctness
+hardening**.
+Base commit: `cbbb58fa3dcfd09a348618b50a283720a5f60e16` (branch `main`); Phase 04C reviewed base
+commit `abd38919bf82adaf31b19d20ca9596671d35936b`.
 Phase 04A established storage integrity, lifecycle states, expiration/retention and backward
 compatibility. Phase 04B consumes that retention infrastructure for user-visible stale schedule
-fallback and freshness notices; details are in §17.
+fallback and freshness notices; details are in §17. Phase 04C hardens fallback eligibility,
+cache-persistence isolation and schedule response validation; details are in §18.
 
 ---
 
@@ -483,3 +486,98 @@ are involved.
    and invalidated consistently, but there is no bulk migration.
 8. `getStale` semantics enforce retention. `profile` retention stays at its TTL, so its stale
    branch remains inert until Phase 07 decides account-scoped profile policy.
+
+---
+
+## 18. Phase 04C — Cache correctness hardening
+
+Targeted fixes after review of Phase 04A/04B. No cache envelope/schema change, new Hive box,
+new dependency, retention/TTL change, UI change, golden change, retry-policy change or
+later-phase work. Cache records written by Phase 04A/04B remain readable unchanged.
+
+### Stale fallback eligibility
+
+`lib/services/api_client.dart` adds backward-compatible `ApiFailureKind` (`unknown`, `timeout`,
+`connection`, `cancelled`, `http`, `unauthorized`, `decode`) and an optional `failureKind` on
+`ApiException`. `StudentService._cachedListWithMeta` separates network fetch/parse from cache
+persistence and uses explicit eligibility in `_isEligibleStaleFallback`:
+
+| Failure / condition | Classification | Stale fallback? |
+|---|---|---|
+| Connection error (status null) | `connection` | Yes, if non-forced, domain retained, cache state `stale`, account key matches and payload validates |
+| Connection/send/receive timeout (status null) | `timeout` | Yes under the same safeguards |
+| HTTP 500 / 502 / 503 / 504 | `http` approved status | Yes under the same safeguards |
+| HTTP 401 / missing credentials / expired session | `unauthorized`, `isSessionExpired` | **No** |
+| HTTP 403 | `http` status 403 | **No** |
+| Revocation (`QuitApp: Yes`) / forced logout | `unauthorized`, `isSessionExpired` | **No** |
+| Logged-out state / no credentials | `unauthorized` | **No** |
+| Cancelled request | `cancelled` (not network) | **No** |
+| Non-`ApiException` / programming exception | unexpected | **No** |
+| Decode/response validation/parser failure | `decode`/`unknown`/parser error | **No** |
+| Cache persistence exception / `set()` false | handled after successful fetch | **No fallback; fresh result returned** |
+| Account mismatch after failed fetch | `_sameCacheAccount` false | **No** |
+| Permanently expired, invalid, missing or non-stale cache | lookup not `stale` or invalid | **No** |
+| `forceRefresh: true` | skips all cache reads | **No** |
+| Non-opted domains (announcements, attendance, messages, profile, sensitive keys) | retention = freshness, no `stale` window | **No** |
+
+**Auth/session safety:** `_sameCacheAccount(key, name)` compares the request's original key with
+`ApiClient.cacheKey(name)` after failure, preventing cross-account stale delivery. Auth failures
+never fall back. Global auth keys (`profile`, `bearer_token`, `student_qr`) remain Phase 07;
+session-generation concurrency/replay remains Phase 06, and this phase does not add single-flight
+refresh or request deduplication (Phases 06/08).
+
+### Cache persistence failure handling
+
+Network fetch and strict parsing/validation finish before persistence is attempted. If
+serialization fails, `CacheService.set` throws or returns `false`, the valid fresh result is
+still returned with `isStale=false`/`writtenAt=null`; the prior valid cache entry is left intact
+where storage permits; no stale substitute, synthetic network failure, retry or UI banner is
+added. Diagnostics log only the logical cache name and error runtime type:
+`[CACHE] Failed to persist "<logical name>" (<ErrorType>)`. Tests inject failures through the
+`@visibleForTesting CacheService.debugWriteFault` seam (`CacheWriteFault.serialization`,
+`writeException`, `returnFalse`), which is null in production and does not alter storage format.
+
+### Schedule response validation
+
+Validation is resource-specific (`_ScheduleResource.timetable`/`makeups`) and runs on fresh
+network responses, fresh cached payloads and retained stale payloads before parsing/returning.
+
+- **Accepted:** `[]`; recognised wrapped empty lists; verified timetable rows
+  (`AttendanceDay`/`Day`/`WeekDay`/`AttendanceTime`/`Description`, including `AttendanceDay: NA`
+  placeholders); verified 9-field makeup rows with supported `MakeupAdjustmentDate` forms;
+  verified single-record maps; placeholder-only schedules; additional informational fields on
+  verified schedule responses.
+- **Rejected:** arbitrary metadata objects (e.g. `message`/`success:false`,
+  `status:maintenance`/`code:503`); explicit failure flags/envelopes (even with empty nested
+  lists); unsupported or ambiguous wrappers (only established keys such as `data`, `result`,
+  `items`, `rows`, `item1`, service-specific `...Result` are recognised); scalar/non-map
+  collections; non-schedule maps; error-only collections; mixed collections unless at least one
+  verified schedule row remains after dropping error rows (non-map entries still reject the
+  response); malformed single-record payloads.
+- Malformed responses never overwrite previously valid cache, and invalid fresh cache records
+  are ignored and refetched; invalid retained stale records are never served.
+
+### Tests, device evidence and rollback
+
+`test/offline_schedule_fallback_test.dart` adds **30 targeted tests** (46 total; full suite
+**235 passed / 0 failed / 0 skipped** across 18 files; analyzer **0 errors / 25 warnings /
+323 info = 348**, one old info removed, no new). Cache suites separately: lifecycle 45,
+offline fallback 46, production cache 7, freshness 12, refresh 21.
+
+Device verification (2026-12-21, Xiaomi `23027RAD4I`, Android 15/API 35, serial `ca4e432b`)
+passed all five checks in isolated preview package `com.lputouch.lpu_touch_p04c` with real
+services/Hive/screens, fake Dio transport, synthetic data and controlled clocks: (1) expired
+announcements no fallback; (2) retained stale timetable on HTTP 500; (3) HTTP 401 and 403 no
+fallback; (4) fresh result survives injected cache-write exception, displays in
+`TimetableScreen`, previous cache preserved; (5) recovery refresh updates data/cache and clears
+stale notice. No Flutter exceptions in logcat; preview removed; real `com.lputouch.lpu_touch`
+untouched. This closed the corrected pending Phase 04B sensitive-domain check.
+
+**Rollback:** revert the four Phase 04C files (`lib/services/api_client.dart`,
+`lib/services/cache_service.dart`, `lib/services/student_service.dart`,
+`test/offline_schedule_fallback_test.dart`) to reviewed base `abd3891`; docs can revert to their
+Phase 04B state. No dependency, golden, cache-record schema or device-cache migration is
+involved, so existing Phase 04A/04B cache data remains valid and no cache clear is required.
+Deferred work remains: Phase 06 session/refresh concurrency, Phase 07 account-scoped auth
+globals, Phase 08 request dedup/coordination, Phase 09 shared repository, Phase 11 bounded
+eviction; N-12/G legacy wrappers and `AuthService` logging behavior are otherwise unchanged.

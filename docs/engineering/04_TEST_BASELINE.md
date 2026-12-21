@@ -1,5 +1,61 @@
 # 04 — Test Baseline
 
+## Phase 04C update — Cache correctness hardening (2026-12-21; automated and physical verification complete)
+
+Command: `flutter test` (exit 0; all tests pass). `flutter analyze` reports **348 issues**
+(0 errors / 25 warnings / 323 info; exit 1 due to those pre-existing warnings/infos, down one
+info from the 349-issue baseline because an old `prefer_const_constructors` info was removed by
+using `const ApiException`; no new diagnostics in changed files). Extended only
+`test/offline_schedule_fallback_test.dart` with **30 new synthetic tests** (16 historical tests
+preserved; 46 total in file). No dependency changes, no golden regeneration, no live API calls,
+credentials or real student data; analyzed `lib/services` unchanged otherwise except the three
+Phase 04C service files.
+
+| Metric | Phase 01 | Phase 02 | Phase 03 | Phase 04A | Phase 04B | Phase 04C current |
+|---|---|---|---|---|---|---|
+| Total / passed | 81 / 81 | 104 / 104 | 132 / 132 | 177 / 177 | 205 / 205 | **235 / 235** |
+| Failed / skipped | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 | **0 / 0** |
+| Test files | 12 | 13 | 15 | 16 | 18 | **18** |
+| Unit tests | 67 | 67 | 74 | 119 | 135 | **165** (+30 offline fallback) |
+| Widget tests (incl. 2 goldens) | 14 | 37 | 58 | 58 | 70 | **70** |
+| Analyzer errors / warnings / info | 0 / 25 / 324 | 0 / 25 / 324 | 0 / 25 / 324 | 0 / 25 / 324 | 0 / 25 / 324 | **0 / 25 / 323 = 348** (one old info removed, no new) |
+| Goldens | 2 unchanged | 2 unchanged | 2 unchanged | 2 unchanged | 2 unchanged | **2 unchanged, both pass** |
+
+### New Phase 04C coverage (30 tests)
+
+- **Stale fallback eligibility (11):** connection error, send/receive/connection timeouts,
+  HTTP 503, HTTP 500/502/504 return retained timetable; HTTP 401, HTTP 403, explicit session
+  expiration, `QuitApp` revocation, logged-out state, cancelled request and unexpected
+  programming exception never return retained schedule data.
+- **Cache persistence failures (3):** fresh result survives serialization failure, `set()`
+  exception and `set()` false return; previous valid cache remains intact and diagnostics are
+  sanitized.
+- **Schedule response validation (15):** arbitrary maintenance metadata, explicit failure
+  envelope with empty list, malformed response (no stale fallback), invalid fresh cached shape
+  (refetch), valid empty, placeholder-only, wrapped schedules/empty wrappers, verified
+  single-record timetable, alternate `WeekDay` row, valid makeup schedule, 9-field makeup rows
+  and supported dates, malformed mixed collection (preserves cache), invalid retained payload,
+  and informational fields.
+- **Account safety (1):** account mismatch/re-keying prevents stale-cache delivery.
+
+Cache suites run separately, all green: `cache_lifecycle_test.dart` 45,
+`offline_schedule_fallback_test.dart` 46, `production_schedule_cache_test.dart` 7,
+`schedule_freshness_test.dart` 12, `schedule_refresh_test.dart` 21.
+
+Physical-device verification of Phase 04C is **complete** (2026-12-21) on the Xiaomi `23027RAD4I`
+(Android 15/API 35, serial `ca4e432b`) using an isolated preview package
+`com.lputouch.lpu_touch_p04c` (separate applicationId, Android 15/API 35 device, fake Dio
+transport, synthetic credentials/rows, controlled clocks, real Hive/services/screens). All five
+checks passed: expired announcements have no fallback; retained stale timetable is served on
+HTTP 500; HTTP 401 and 403 have no fallback; a fresh response survives an injected cache-write
+exception and is visible in `TimetableScreen` while previous cache is preserved; successful
+recovery refresh updates displayed data and fresh cache and clears the stale notice. No Flutter
+exceptions/FATAL lines in logcat. The preview package and artifacts were removed; the real
+package `com.lputouch.lpu_touch` and its data were untouched. This also closes the corrected
+sensitive-domain device check left pending from Phase 04B.
+
+---
+
 ## Phase 04B update — Stale-data fallback and offline schedule recovery (2026-12-21; automated verification complete, on-device preview verification partial)
 
 Commands: `flutter analyze` and `flutter test` (both exit 0). Added two synthetic test files
