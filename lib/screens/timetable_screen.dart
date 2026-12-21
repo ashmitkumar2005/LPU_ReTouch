@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:dio/dio.dart';
 import '../services/auth_service.dart';
+import '../services/cache_fetch_result.dart';
 import '../core/theme/design_tokens.dart';
 import '../core/theme/app_text_styles.dart';
 import '../widgets/app_card.dart';
@@ -31,10 +32,26 @@ class TimetableScreenState extends State<TimetableScreen> {
   bool _timetableUnavailable = false;
   bool _makeupUnavailable = false;
   bool _refreshFailed = false;
+  bool _timetableStale = false;
+  bool _makeupsStale = false;
+  DateTime? _timetableWrittenAt;
+  DateTime? _makeupsWrittenAt;
   int _selectedDayIndex = 0;
   String? _error;
   int _requestGeneration = 0;
   Future<void>? _refreshInFlight;
+
+  bool get _hasStaleSchedule => _timetableStale || _makeupsStale;
+
+  DateTime? get _staleScheduleWrittenAt {
+    if (_timetableStale && _makeupsStale) {
+      final tt = _timetableWrittenAt;
+      final mk = _makeupsWrittenAt;
+      if (tt != null && mk != null) return tt.isBefore(mk) ? tt : mk;
+      return tt ?? mk;
+    }
+    return _timetableStale ? _timetableWrittenAt : _makeupsWrittenAt;
+  }
 
   final List<String> _weekDays = [
     "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"
@@ -109,9 +126,9 @@ class TimetableScreenState extends State<TimetableScreen> {
     }
     try {
       // Timetable + makeup fetches are independent — run concurrently.
-      Future<List<dynamic>?> safeMakeups() async {
+      Future<CacheFetchResult<List<dynamic>>?> safeMakeups() async {
         try {
-          return await _authService.fetchMakeupAdjustments(
+          return await _authService.fetchMakeupAdjustmentsResult(
               forceRefresh: forceRefresh);
         } catch (e) {
           print('[TIMETABLE_SCREEN] Makeup fetch failed: $e');
@@ -120,16 +137,21 @@ class TimetableScreenState extends State<TimetableScreen> {
       }
 
       final ttResults = await Future.wait<dynamic>([
-        _authService.fetchTimetable(forceRefresh: forceRefresh),
+        _authService.fetchTimetableResult(forceRefresh: forceRefresh),
         safeMakeups(),
       ]);
       if (!mounted || generation != _requestGeneration) return;
-      final timetable = ttResults[0] as List<dynamic>?;
-      final makeups = ttResults[1] as List<dynamic>?;
+      final timetableResult =
+          ttResults[0] as CacheFetchResult<List<dynamic>>?;
+      final makeupResult = ttResults[1] as CacheFetchResult<List<dynamic>>?;
+      final timetable = timetableResult?.data;
+      final makeups = makeupResult?.data;
       setState(() {
-        if (timetable != null) {
+        if (timetableResult != null && timetable != null) {
           _timetable = timetable;
           _timetableUnavailable = false;
+          _timetableStale = timetableResult.isStale;
+          _timetableWrittenAt = timetableResult.writtenAt;
         } else if (_timetable != null) {
           // Preserve the last valid schedule when a refresh fails.
           _refreshFailed = true;
@@ -140,9 +162,11 @@ class TimetableScreenState extends State<TimetableScreen> {
         } else {
           _timetableUnavailable = true;
         }
-        if (makeups != null) {
+        if (makeupResult != null && makeups != null) {
           _makeups = makeups;
           _makeupUnavailable = false;
+          _makeupsStale = makeupResult.isStale;
+          _makeupsWrittenAt = makeupResult.writtenAt;
         } else {
           _makeupUnavailable = true;
         }
@@ -420,6 +444,21 @@ class TimetableScreenState extends State<TimetableScreen> {
     return Column(
       children: [
         if (!fullUnavailable) ...[
+          if (_hasStaleSchedule)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(
+                AppSpacing.screenH,
+                0,
+                AppSpacing.screenH,
+                AppSpacing.sm,
+              ),
+              child: ScheduleNotice(
+                message: ScheduleNotice.staleScheduleMessage(
+                  _staleScheduleWrittenAt,
+                ),
+                icon: Icons.cloud_off_rounded,
+              ),
+            ),
           if (_refreshFailed)
             const Padding(
               padding: EdgeInsets.fromLTRB(

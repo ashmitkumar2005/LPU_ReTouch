@@ -7,6 +7,8 @@ import '../models/model_utils.dart';
 import '../models/timetable_models.dart';
 import 'api_client.dart';
 import 'auth_service.dart';
+import 'cache_fetch_result.dart';
+import 'cache_record.dart';
 import 'cache_service.dart';
 
 /// Phase A student APIs — attendance, attendance detail, rectification,
@@ -26,26 +28,100 @@ class StudentService {
 
   // ── Cache helper ──────────────────────────────────────────────────────────
 
+  /// Decodes cached raw rows strictly. Cache writes always store a list of
+  /// map rows; anything else is corrupt and must not be served as an empty or
+  /// partial schedule.
+  List<Map<String, dynamic>>? _decodeCachedRows(dynamic value) {
+    if (value is! List) return null;
+    final rows = <Map<String, dynamic>>[];
+    for (final item in value) {
+      final row = asMap(item);
+      if (row == null) return null;
+      rows.add(row);
+    }
+    return rows;
+  }
+
   /// Caches the raw JSON list produced by [fetchRaw] under a per-user key and
   /// parses it with [parse] on both fresh and cached reads.
+  ///
+  /// When a normal (non-forced) refresh fails and the entry is still inside
+  /// its retention window, retained stale data is returned instead of throwing.
+  /// Permanently expired, invalid or non-retained entries are never served.
+  /// Forced refreshes never read cache, including stale entries.
+  Future<CacheFetchResult<T>> _cachedListWithMeta<T>(
+    String name,
+    Duration ttl,
+    Future<List<Map<String, dynamic>>> Function() fetchRaw,
+    T Function(List<Map<String, dynamic>> rows) parse, {
+    bool forceRefresh = false,
+    bool Function(List<Map<String, dynamic>> rows)? isValidRows,
+  }) async {
+    final key = await _api.cacheKey(name);
+    if (!forceRefresh) {
+      final fresh = await _cache.lookup(key);
+      if (fresh.state == CacheState.fresh && fresh.value != null) {
+        final rows = _decodeCachedRows(fresh.value);
+        if (rows != null && (isValidRows?.call(rows) ?? true)) {
+          try {
+            return CacheFetchResult<T>(parse(rows));
+          } catch (_) {
+            // Shape-invalid cached payload: fall through to the network
+            // rather than serving bad data or failing the load immediately.
+          }
+        }
+      }
+    }
+
+    try {
+      final fresh = await fetchRaw();
+      final parsed = parse(fresh);
+      await _cache.set(key, fresh, ttl: ttl);
+      return CacheFetchResult<T>(parsed);
+    } catch (error) {
+      if (forceRefresh) rethrow;
+
+      // Stale-on-error fallback: only retained (stale, not expired/invalid)
+      // entries are eligible. Non-opted domains have retention == freshness,
+      // so they have no stale window and never reach this path.
+      final retained = await _cache.lookup(key);
+      if (retained.state == CacheState.stale && retained.value != null) {
+        final rows = _decodeCachedRows(retained.value);
+        if (rows != null && (isValidRows?.call(rows) ?? true)) {
+          try {
+            final parsed = parse(rows);
+            return CacheFetchResult<T>(
+              parsed,
+              isStale: true,
+              writtenAt: retained.writtenAt,
+            );
+          } catch (_) {
+            // Invalid retained payload is never shown; surface the original
+            // network error instead.
+          }
+        }
+      }
+      rethrow;
+    }
+  }
+
   Future<T> _cachedList<T>(
     String name,
     Duration ttl,
     Future<List<Map<String, dynamic>>> Function() fetchRaw,
     T Function(List<Map<String, dynamic>> rows) parse, {
     bool forceRefresh = false,
+    bool Function(List<Map<String, dynamic>> rows)? isValidRows,
   }) async {
-    final key = await _api.cacheKey(name);
-    if (!forceRefresh) {
-      final hit = await _cache.get(key);
-      if (hit != null) {
-        return parse(asMapList(hit));
-      }
-    }
-    final fresh = await fetchRaw();
-    final parsed = parse(fresh);
-    await _cache.set(key, fresh, ttl: ttl);
-    return parsed;
+    final result = await _cachedListWithMeta(
+      name,
+      ttl,
+      fetchRaw,
+      parse,
+      forceRefresh: forceRefresh,
+      isValidRows: isValidRows,
+    );
+    return result.data;
   }
 
   // ── Attendance ────────────────────────────────────────────────────────────
@@ -188,10 +264,11 @@ class StudentService {
   /// `GET /StudentTimeTableForService/{userId}/{token}/{deviceId}`
   /// Returns raw rows including the placeholder row; use [TimetableEntry.tryFromJson]
   /// or the shared parser to filter it out.
-  Future<List<Map<String, dynamic>>> fetchTimetableRows({
-    bool forceRefresh = false,
-  }) async {
-    return _cachedList(
+  /// Same as [fetchTimetableRows] but also reports whether the result came
+  /// from a retained stale-cache fallback and when that entry was written.
+  Future<CacheFetchResult<List<Map<String, dynamic>>>>
+      fetchTimetableRowsResult({bool forceRefresh = false}) {
+    return _cachedListWithMeta(
       'timetable',
       CacheService.timetableTTL,
       () async {
@@ -205,14 +282,24 @@ class StudentService {
       },
       (rows) => rows,
       forceRefresh: forceRefresh,
+      isValidRows: (rows) => !(rows.isNotEmpty && rows.every(isErrorRow)),
     );
   }
 
-  /// `GET /GetMakeupandAdjustmentforStudents/{token}/{deviceId}/{userId}`
-  Future<List<MakeupClass>> fetchMakeups({
+  Future<List<Map<String, dynamic>>> fetchTimetableRows({
     bool forceRefresh = false,
   }) async {
-    return _cachedList(
+    final result =
+        await fetchTimetableRowsResult(forceRefresh: forceRefresh);
+    return result.data;
+  }
+
+  /// Same as [fetchMakeups] but also reports whether the result came from a
+  /// retained stale-cache fallback and when that entry was written.
+  Future<CacheFetchResult<List<MakeupClass>>> fetchMakeupsResult({
+    bool forceRefresh = false,
+  }) {
+    return _cachedListWithMeta(
       'makeups',
       CacheService.timetableTTL,
       () async {
@@ -226,7 +313,16 @@ class StudentService {
       },
       (rows) => rows.map(MakeupClass.fromJson).toList(),
       forceRefresh: forceRefresh,
+      isValidRows: (rows) => !(rows.isNotEmpty && rows.every(isErrorRow)),
     );
+  }
+
+  /// `GET /GetMakeupandAdjustmentforStudents/{token}/{deviceId}/{userId}`
+  Future<List<MakeupClass>> fetchMakeups({
+    bool forceRefresh = false,
+  }) async {
+    final result = await fetchMakeupsResult(forceRefresh: forceRefresh);
+    return result.data;
   }
 
   // ── Announcements ─────────────────────────────────────────────────────────

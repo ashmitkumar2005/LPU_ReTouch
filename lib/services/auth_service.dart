@@ -3,6 +3,7 @@ import 'package:dio/dio.dart';
 import 'package:uuid/uuid.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'lpu_crypto.dart';
+import 'cache_fetch_result.dart';
 import 'cache_service.dart';
 import 'student_service.dart';
 import 'package:flutter/foundation.dart';
@@ -442,9 +443,23 @@ class AuthService {
   // ── Fetch Timetable ───────────────────────────────────────────────────────
 
   Future<List<dynamic>?> fetchTimetable({bool forceRefresh = false}) async {
+    final result = await fetchTimetableResult(forceRefresh: forceRefresh);
+    return result?.data;
+  }
+
+  /// Same as [fetchTimetable] but carries freshness metadata so schedule
+  /// screens can label retained data shown after a network failure.
+  Future<CacheFetchResult<List<dynamic>>?> fetchTimetableResult({
+    bool forceRefresh = false,
+  }) async {
     try {
-      return await StudentService()
-          .fetchTimetableRows(forceRefresh: forceRefresh);
+      final result = await StudentService()
+          .fetchTimetableRowsResult(forceRefresh: forceRefresh);
+      return CacheFetchResult<List<dynamic>>(
+        result.data,
+        isStale: result.isStale,
+        writtenAt: result.writtenAt,
+      );
     } catch (e) {
       print('[TIMETABLE] Fetch failed: $e');
       return null;
@@ -460,10 +475,24 @@ class AuthService {
   Future<List<dynamic>?> fetchMakeupAdjustments({
     bool forceRefresh = false,
   }) async {
+    final result =
+        await fetchMakeupAdjustmentsResult(forceRefresh: forceRefresh);
+    return result?.data;
+  }
+
+  /// Same as [fetchMakeupAdjustments] but carries freshness metadata so
+  /// schedule screens can label retained data shown after a network failure.
+  Future<CacheFetchResult<List<dynamic>>?> fetchMakeupAdjustmentsResult({
+    bool forceRefresh = false,
+  }) async {
     try {
-      final list =
-          await StudentService().fetchMakeups(forceRefresh: forceRefresh);
-      return list.map((m) => m.raw).toList();
+      final result =
+          await StudentService().fetchMakeupsResult(forceRefresh: forceRefresh);
+      return CacheFetchResult<List<dynamic>>(
+        result.data.map((m) => m.raw).toList(),
+        isStale: result.isStale,
+        writtenAt: result.writtenAt,
+      );
     } catch (e) {
       print('[MAKEUP] Fetch failed: $e');
       return null;

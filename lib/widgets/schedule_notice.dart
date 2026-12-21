@@ -19,6 +19,20 @@ class ScheduleNotice extends StatelessWidget {
   static const String timetableUnavailableMessage =
       "Regular timetable couldn't be loaded. Showing make-up classes only.";
 
+  /// Clearly labels schedule data shown from a retained stale cache entry
+  /// after a network failure. The timestamp is the original cache write time.
+  static String staleScheduleMessage(DateTime? writtenAt) {
+    if (writtenAt == null) {
+      return "You're offline. Showing saved schedule data. Pull down to refresh.";
+    }
+    final local = writtenAt.toLocal();
+    String two(int value) => value.toString().padLeft(2, '0');
+    final stamp = '${two(local.day)}/${two(local.month)} '
+        '${two(local.hour)}:${two(local.minute)}';
+    return "You're offline. Showing saved schedule from $stamp. "
+        'Pull down to refresh.';
+  }
+
   final String message;
   final IconData icon;
 

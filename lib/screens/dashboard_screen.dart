@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:dio/dio.dart';
 import '../services/auth_service.dart';
+import '../services/cache_fetch_result.dart';
 import 'profile_screen.dart';
 import '../services/quick_access_service.dart';
 import '../main.dart';
@@ -94,9 +95,25 @@ class _DashboardScreenState extends State<DashboardScreen> {
   bool _loading = true;
   bool _makeupUnavailable = false;
   bool _refreshFailed = false;
+  bool _timetableStale = false;
+  bool _makeupsStale = false;
+  DateTime? _timetableWrittenAt;
+  DateTime? _makeupsWrittenAt;
   String? _error;
   int _requestGeneration = 0;
   Future<void>? _refreshInFlight;
+
+  bool get _hasStaleSchedule => _timetableStale || _makeupsStale;
+
+  DateTime? get _staleScheduleWrittenAt {
+    if (_timetableStale && _makeupsStale) {
+      final tt = _timetableWrittenAt;
+      final mk = _makeupsWrittenAt;
+      if (tt != null && mk != null) return tt.isBefore(mk) ? tt : mk;
+      return tt ?? mk;
+    }
+    return _timetableStale ? _timetableWrittenAt : _makeupsWrittenAt;
+  }
 
   bool _hasVisibleTodayMakeups() {
     final now = DateTime.now();
@@ -159,9 +176,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
     try {
       // All four sources are independent — fetch concurrently instead of
       // serially (was 4 sequential round trips before first paint).
-      Future<List<dynamic>?> safeMakeups() async {
+      Future<CacheFetchResult<List<dynamic>>?> safeMakeups() async {
         try {
-          return await _authService.fetchMakeupAdjustments(
+          return await _authService.fetchMakeupAdjustmentsResult(
               forceRefresh: forceRefresh);
         } catch (e) {
           print('[DASHBOARD] Makeup fetch failed: $e');
@@ -172,27 +189,34 @@ class _DashboardScreenState extends State<DashboardScreen> {
       final results = await Future.wait<dynamic>([
         _authService.getUser(),
         _authService.getMenus(),
-        _authService.fetchTimetable(forceRefresh: forceRefresh),
+        _authService.fetchTimetableResult(forceRefresh: forceRefresh),
         safeMakeups(),
       ]);
       if (!mounted || generation != _requestGeneration) return;
       final user = results[0] as Map<String, dynamic>?;
       final menus = (results[1] as List<dynamic>?) ?? const <dynamic>[];
-      final timetable = results[2] as List<dynamic>?;
-      final makeups = results[3] as List<dynamic>?;
+      final timetableResult =
+          results[2] as CacheFetchResult<List<dynamic>>?;
+      final makeupResult = results[3] as CacheFetchResult<List<dynamic>>?;
+      final timetable = timetableResult?.data;
+      final makeups = makeupResult?.data;
       setState(() {
         _user = user;
         // UMS MenuList + app built-in entries (Phase B–E screens), deduped.
         _menus = MenuRouter.catalog(menus);
-        if (timetable != null) {
+        if (timetableResult != null && timetable != null) {
           _timetable = timetable;
-        } else if (hadScheduleData) {
+          _timetableStale = timetableResult.isStale;
+          _timetableWrittenAt = timetableResult.writtenAt;
+        } else if (timetable == null && hadScheduleData) {
           // Preserve the last valid schedule when a refresh fails.
           _refreshFailed = true;
         }
-        if (makeups != null) {
+        if (makeupResult != null && makeups != null) {
           _makeups = makeups;
           _makeupUnavailable = false;
+          _makeupsStale = makeupResult.isStale;
+          _makeupsWrittenAt = makeupResult.writtenAt;
         } else {
           _makeupUnavailable = true;
         }
@@ -664,6 +688,15 @@ class _DashboardScreenState extends State<DashboardScreen> {
             ),
           ),
           const SizedBox(height: AppSpacing.lg),
+          if (_hasVisibleSchedule && _hasStaleSchedule) ...[
+            ScheduleNotice(
+              message: ScheduleNotice.staleScheduleMessage(
+                _staleScheduleWrittenAt,
+              ),
+              icon: Icons.cloud_off_rounded,
+            ),
+            const SizedBox(height: AppSpacing.sm),
+          ],
           if (_refreshFailed) ...[
             const ScheduleNotice(
               message: ScheduleNotice.refreshFailedMessage,

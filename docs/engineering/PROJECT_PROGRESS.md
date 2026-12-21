@@ -1,8 +1,8 @@
 # PROJECT PROGRESS — LPU ReTouch architectural stabilization (24 phases)
 
-Last updated: **Phase 03 implementation, automated verification and physical-device verification complete (2026-12-21)**.
+Last updated: **Phase 04 (04A + 04B) implementation and automated verification complete (2026-12-21)**.
 Phase 01 baseline commit: `b79d7ccc8a175350f072e451f02569f6c0c88d88` (branch `main`, tracked tree clean at that point).
-Phase 03 base commit: `f47480c38e5a7e36267ec89ac0fd08dfef57c8a8` (Phase 03 changes are uncommitted in the working tree).
+Phase 04 base commit: `cbbb58fa3dcfd09a348618b50a283720a5f60e16` (branch `main`, tracked tree clean at that point; Phase 04 changes are uncommitted in the working tree).
 Authoritative reference for all future phases: this `docs/engineering/` directory.
 
 **Rule for future agents:** update this file at the end of every phase; preserve existing
@@ -15,12 +15,13 @@ or tests. Make minimal targeted edits consistent with surrounding code. Run `flu
 ## Status checklist
 
 Legend: `[x]` complete · `[~]` in progress · `[ ]` not started · `[!]` blocked.
-Phases 01–03 are complete. Do not begin Phase 04 without explicit instruction.
+Phases 01–04 are complete (Phase 04A and Phase 04B both have automated verification; on-device preview verification passed the stale Dashboard, stale Timetable + forced-refresh, and permanently-expired checks; the sensitive-domain on-device check was invalid in the harness and remains covered by automated tests). Do not begin Phase 05 without explicit instruction.
 
 - [x] **01 Project baseline** — COMPLETE
 - [x] **02 Demo data removal** — COMPLETE
 - [x] **03 Manual refresh repair** — COMPLETE (automated + physical-device verification)
-- [ ] 04 Cache lifecycle repair
+- [x] **04A Cache storage and lifecycle foundation** — COMPLETE (automated + physical-device verification)
+- [x] **04B Stale-data fallback and offline schedule recovery** — COMPLETE (automated + partial physical-device verification; sensitive-domain check covered by automated tests only)
 - [ ] 05 HTTP retry safety
 - [ ] 06 Authentication concurrency
 - [ ] 07 Credential and account isolation
@@ -402,18 +403,200 @@ signature update and this documentation; delete `test/production_schedule_cache_
 `test/schedule_refresh_test.dart`. No database/migration, dependency or committed asset changes.
 The working tree started from base commit `f47480c38e5a7e36267ec89ac0fd08dfef57c8a8`.
 
-## Phase 04 — Cache lifecycle repair (NOT STARTED)
+## Phase 04A — Cache storage and lifecycle foundation (COMPLETE; PHYSICAL-DEVICE VERIFICATION COMPLETE 2026-12-21)
 
-- **Goal:** fix stale-while-revalidate retention and robust cache semantics.
-- **Known locations:** `lib/services/cache_service.dart:55-99` (get deletes stale entry, three
-  non-atomic writes, no size cap); `student_service.dart:31-48` (no stale fallback);
-  `auth_service.dart:358-374` (profile path calling get then getStale — broken by C);
-  `api_client.dart:121-124` (key scoping).
-- **Remaining issues:** C, N-05, N-08; account-scoped keys in Phase 07.
-- **Tests:** TTL expiry + getStale contract, invalidate/invalidateAll, stale-on-error fallback,
-  crash-safe semantics (meta/data both or neither), cache key isolation.
-- **Acceptance:** expired data remains retrievable via getStale until overwritten/invalidated;
-  network failures can serve stale data; tests green.
+**Scope executed:** replaced the split payload/timestamp/TTL cache storage with one versioned cache
+record per logical key, introduced explicit cache states, repaired read semantics (stale entries are
+retained instead of deleted on read), added domain retention policies, added safe lazy legacy
+handling, and hardened corruption/failure paths. No user-visible stale-data fallback, HTTP retry
+change, auth redesign, dependency change, UI change or golden change.
+
+**Confirmed defects before implementation:**
+1. `get()` deleted an expired entry (`invalidate`) before `getStale()` could read it (finding C).
+2. `set()` wrote payload, timestamp and TTL through three independent Hive operations (N-08).
+3. Missing metadata left orphaned payloads that could still be returned by `getStale()`.
+4. Legacy entries had no explicit schema version and `getStale()` ignored age entirely.
+5. Invalid cached JSON could throw out of `get()`/`getStale()`.
+6. Existing callers relied on `get()`/`getStale()`/`isExpired()` behaviour (profile,
+   bearer token, QR, all domain caches).
+7. `bearer_token` and `student_qr` could be served stale indefinitely by `getStale()`.
+
+**New architecture (details in `06_CACHE_ARCHITECTURE.md`):**
+- New `lib/services/cache_record.dart`: `CacheRecord` (schema v1), `CacheState`
+  (`missing`/`fresh`/`stale`/`expired`/`invalid`) and `CacheLookup`.
+- New Hive box `lpu_cache_records` (`Box<String>`) stores one JSON envelope per key:
+  `{lpu_cache_record, schemaVersion, writtenAtMs, freshUntilMs, discardAfterMs, payload}`.
+  One `put` per entry; no separate timestamp/TTL writes.
+- Legacy boxes `lpu_cache_data` (`Box<String>`) and `lpu_cache_meta` (`Box<int>`) remain and are
+  read in place. A legacy entry is removed when the key is rewritten or invalidated. No bulk
+  startup migration; no box scans on read.
+- `get()` returns only fresh payloads and never deletes retained stale data. `getStale()` returns
+  fresh or retained-stale data and never returns expired/invalid data. `isExpired()` is true for
+  missing/invalid/stale/expired. New helpers: `lookup()`, `isFresh()`, `isRetained()`.
+- Exact boundaries: `now == freshUntil` → stale; `now == discardAfter` → expired.
+- Policies: timetable freshness 6 h / retention 48 h; makeups 6 h / 24 h; every other domain
+  retention = freshness (no stale window); sensitive names (bearer token, QR, fee/payment,
+  admit card/exam attendance, `fee_statement_*`) can never be extended.
+- `set()` rejects null payloads and failed serialization without touching the previous valid entry;
+  it returns `Future<bool>` (existing callers await and ignore it) and accepts an optional
+  `retention`. Retention shorter than freshness throws `ArgumentError`.
+- Malformed JSON, unsupported schema, missing/wrong metadata, invalid ordering, non-positive TTL
+  and write timestamps more than 5 minutes in the future are treated as invalid and never served.
+- Legacy keys are trusted only when account-scoped (`u:<id>:<name>`) or one of the historical
+  auth globals (`profile`, `bearer_token`, `student_qr`); ambiguous legacy ownership is discarded.
+- `invalidate()` removes new + legacy formats; `invalidateAll()` clears all three boxes; `dispose()`
+  closes all three.
+
+**Files changed:** `lib/services/cache_service.dart`.
+**Files created:** `lib/services/cache_record.dart`, `test/cache_lifecycle_test.dart`,
+`docs/engineering/06_CACHE_ARCHITECTURE.md`.
+
+**Automated verification:**
+- `flutter analyze`: **0 errors, 25 warnings, 324 info = 349** — identical to the Phase 03 baseline
+  (0 new diagnostics).
+- `flutter test`: **177 passed / 0 failed / 0 skipped**, 16 test files (132 → 177; +45 cache
+  lifecycle tests). Existing `production_schedule_cache_test.dart` (7) and
+  `schedule_refresh_test.dart` (21) pass unchanged. Both goldens unchanged.
+- `test/cache_lifecycle_test.dart` uses temporary Hive storage, synthetic keys/payloads and an
+  injected deterministic clock; it covers basic storage, exact freshness/discard boundaries,
+  timetable 48 h / makeup 24 h retention, non-opted domains, invalidation, legacy timestamp
+  preservation, repeated idempotent transition, interrupted migration, corruption/failure,
+  expired bearer/QR rejection, account isolation and persistence across close/reopen.
+
+**Physical-device verification:** **COMPLETE (2026-12-21)** on the connected Xiaomi `23027RAD4I`
+(Android 15 / API 35, serial `ca4e432b`). An isolated preview build with a separate
+`applicationId` `com.lputouch.lpu_touch_p04a` used the real `CacheService`/Hive boxes and the real
+`AuthService`/`StudentService`/`ApiClient` path, with a fake Dio transport, synthetic
+secure-storage IDs and a persisted clock offset. All 11 requested checks passed: fresh load,
+fresh schedule across restart, expired normal read = miss, retained stale retrievable, permanently
+expired rejected, successful overwrite, failed refresh preserving valid data, cache clearing,
+legacy read + migration, repeated reopening, and Phase 03 manual forced refresh (request counts
+1 → 2, no extra normal-load request). No Flutter exceptions in logcat. The preview package/copy
+were removed; the real package and its data were untouched. Evidence is outside the repo at
+`/tmp/opencode/phase04a_device_log.txt`.
+
+**Remaining limitations / follow-ups:**
+- No user-visible stale-on-error fallback yet: `StudentService._cachedList` still calls only
+  `get()`; retained timetable/makeup data is infrastructure for Phase 04B (N-05 remains open).
+- `AuthService.fetchProfile`'s `getStale('profile')` branch is effectively unused because profile
+  retention defaults to its TTL (the same outcome as the old defect-C behaviour). Phase 04B/07 may
+  assign an explicit profile policy.
+- Global auth keys (`profile`, `bearer_token`, `student_qr`) remain unscoped until Phase 07.
+- Expired/invalid records are not eagerly evicted (deliberate, to avoid cleanup races); bounded
+  eviction/size limits remain Phase 11.
+- No stronger crash-durability is claimed than Hive provides; the single record removes the old
+  split-write window but is not an application-level transaction.
+- Clock changes beyond 5 minutes invalidate affected records (safe cache misses, not stale
+  serving).
+
+**Rollback:** revert `lib/services/cache_service.dart` to the Phase 03 version; delete
+`lib/services/cache_record.dart`, `test/cache_lifecycle_test.dart` and
+`docs/engineering/06_CACHE_ARCHITECTURE.md`. Before rolling back on a device, use Settings → Clear
+Cache in the Phase 04A build to empty all three boxes (does not touch credentials/session).
+The old version ignores `lpu_cache_records`; legacy keys rewritten by Phase 04A become cache misses
+and refetch. No dependency, asset or schema-version bump is involved.
+
+## Phase 04B — Stale-data fallback and offline schedule recovery (COMPLETE; automated verification complete 2026-12-21; on-device preview verification partial)
+
+**Scope executed:** used the Phase 04A retention infrastructure to serve retained timetable and
+make-up schedule data on failed normal loads, with explicit freshness metadata and a clearly
+labelled UI notice. Manual/forced refreshes still bypass cache, sensitive/non-schedule data never
+gets a stale fallback, permanently expired/invalid data is never shown, and Phase 03 refresh
+behaviour is preserved. No dependency, golden, visual-identity or unrelated UI change.
+
+**Changes:**
+- New `lib/services/cache_fetch_result.dart`: lightweight `CacheFetchResult<T>` (`data`,
+  `isStale`, `writtenAt`) returned by cache-backed fetches. Fresh cache hits and fresh network
+  responses have `isStale=false`, `writtenAt=null`; stale-on-error fallbacks carry `isStale=true`
+  and the original cache write time.
+- `lib/services/student_service.dart`: `_cachedListWithMeta` now performs strict cached-row
+  decoding, fresh lookup via cache state, network fetch with existing validation, and — only on
+  non-forced failure — one retained stale lookup (`state == stale` only). It parses the stale
+  rows with the same parser/validation; shape-invalid, error-only, expired, missing or invalid
+  data is never served. Old `_cachedList`/`fetchTimetableRows`/`fetchMakeups` signatures are
+  preserved by delegating to result-returning variants.
+- `lib/services/auth_service.dart`: added `fetchTimetableResult` and
+  `fetchMakeupAdjustmentsResult`; existing `fetchTimetable`/`fetchMakeupAdjustments` wrappers
+  remain source-compatible and delegate to them. `forceRefresh` bypasses both fresh and stale
+  cache reads; failures still return `null`.
+- `lib/services/...` (no new deps): schedule domain only (timetable 48 h retention, makeups 24 h)
+  can enter the stale state. Announcements/attendance/messages/credentials/QR have
+  `retention == freshness`, so the stale fallback path cannot trigger for them.
+- `lib/screens/dashboard_screen.dart`, `lib/screens/timetable_screen.dart`: consume result
+  variants, track stale status/`writtenAt` per timetable and makeups, preserve Phase 03
+  refresh-failure handling, and render a `ScheduleNotice` whenever displayed schedule content is
+  stale. Stale notice shows the saved timestamp and remains alongside any refresh-failure notice.
+- `lib/widgets/schedule_notice.dart`: added `ScheduleNotice.staleScheduleMessage(writtenAt)` —
+  "You're offline. Showing saved schedule from dd/mm HH:mm. Pull down to refresh." (or a generic
+  saved-schedule message when timestamp is unavailable).
+- Profile policy decision: `profile` is not given extended retention (personal data; retention
+  remains its 1 h TTL). `AuthService.fetchProfile`'s existing `getStale('profile')` branch stays
+  effectively inert. Full account isolation for global auth keys remains Phase 07.
+- Existing test fakes in `test/schedule_states_test.dart` and `test/schedule_refresh_test.dart`
+  were updated to implement the two new result methods by delegating to their existing helpers;
+  no existing expectation changed.
+
+**Files changed:** `lib/services/student_service.dart`, `lib/services/auth_service.dart`,
+`lib/screens/dashboard_screen.dart`, `lib/screens/timetable_screen.dart`,
+`lib/widgets/schedule_notice.dart`, `test/schedule_states_test.dart`,
+`test/schedule_refresh_test.dart`.
+**Files created:** `lib/services/cache_fetch_result.dart`,
+`test/offline_schedule_fallback_test.dart`, `test/schedule_freshness_test.dart`.
+
+**Automated verification:**
+- `flutter analyze`: **0 errors / 25 warnings / 324 info = 349** — unchanged from Phase 04A;
+  0 new diagnostics.
+- `flutter test`: **205 passed / 0 failed / 0 skipped**, 18 test files (177 → 205; +28 tests:
+  16 production-path offline fallback tests + 12 freshness/UI widget tests). Existing
+  `production_schedule_cache_test.dart` (7), `schedule_refresh_test.dart` (21),
+  `schedule_states_test.dart` (23) and `cache_lifecycle_test.dart` (45) all pass unchanged in
+  behaviour. Both goldens unchanged.
+- Offline fallback tests cover: fresh cache not stale/no request; stale timetable fallback at
+  >6 h and exact 6 h boundary; retained stale makeups within 24 h; permanent expiry at 48 h
+  timetable / exact 24 h makeups never served; forced refresh bypasses stale and returns null on
+  failure; successful normal load replaces stale cache with fresh data; repeated failures do not
+  extend age; shape-invalid and error-only stale payloads rejected; expired announcements and
+  expired bearer/QR not served stale; old raw wrappers expose stale fallback correctly.
+- Freshness UI tests cover: Dashboard/Timetable stale timetable cards plus labelled notice;
+  stale empty timetable labelled as saved (not unavailable); stale makeup-only schedule visible;
+  fresh schedules show no stale notice; failed manual refresh preserves stale data and shows
+  both stale + refresh-failed notices; no cached data shows unavailable without stale label;
+  timestamp formatting in `staleScheduleMessage`.
+- Phase 03 manual `forceRefresh` propagation, failed-refresh preservation, cache bypass/update
+  and refresh-coalescing/gesture tests remain green.
+
+**Physical-device verification (partial, 2026-12-21):** The Xiaomi `23027RAD4I` (Android 15 /
+API 35, serial `ca4e432b`) ran an isolated preview APK (`com.lputouch.lpu_touch_p04b`, separate
+application id, using real `CacheService`/Hive, real `AuthService`/`StudentService`/`ApiClient`,
+real `DashboardScreen`/`TimetableScreen`, a fake transport, synthetic IDs/rows and an injected
+clock; real package `com.lputouch.lpu_touch` untouched). Observed device results:
+- Step 0 (stale cache seeded 7 h ago): Dashboard showed retained `CSE700` and `CSE710`,
+  "Showing saved schedule" present, "Timetable unavailable" absent.
+- Step 1: Timetable showed retained `CSE700`/`CSE710` with "Showing saved schedule" and no
+  unavailable state; forced refresh (successful synthetic transport) issued 2 requests, updated
+  to `CSE701`, removed `CSE700` and cleared both the stale notice and refresh-failed notice.
+- Step 2 (cache seeded 49 h ago, beyond 48 h retention): `CSE702`/`CSE712` absent, no saved
+  schedule notice, "Timetable unavailable" shown.
+- Step 3 (expired announcement no-fallback) was **not valid on device**: the preview harness's
+  fake transport returned HTTP 200 `[]` for announcements instead of failing, so the read
+  exercised a successful empty network response, not fallback. After correcting the harness,
+  reinstall was blocked by MIUI (`INSTALL_FAILED_USER_RESTRICTED`), so this check is covered by
+  the automated `offline_schedule_fallback_test.dart` tests only. The preview package was
+  uninstalled; the real package and its data were untouched.
+
+**Remaining limitations / follow-ups:**
+- Device re-check of the corrected expired-announcement no-fallback harness remains optional;
+  automated coverage exists.
+- Stale schedule notice is informational only; no separate offline banner state or manual
+  "use saved data" dialog was added.
+- `profile` stale branch remains inert by decision; global auth keys still unscoped until Phase 07.
+- Expired/invalid record eviction and size limits remain Phase 11.
+- Clock changes beyond 5 min still invalidate affected records (safe cache misses).
+
+**Rollback:** delete `lib/services/cache_fetch_result.dart`, the two new test files, and revert
+the Phase 04B edits in `student_service.dart`, `auth_service.dart`, the two schedule screens,
+`schedule_notice.dart` and the two fake test updates. Phase 04A cache format and docs remain
+intact; no dependency/schema change is involved.
 
 ## Phase 05 — HTTP retry safety (NOT STARTED)
 
@@ -666,11 +849,13 @@ The working tree started from base commit `f47480c38e5a7e36267ec89ac0fd08dfef57c
 ## Handoff protocol for next agent
 
 1. Read `docs/engineering/00_PROJECT_BASELINE.md`, `02_ISSUE_REGISTER.md`, and this file.
-2. Verify git state: `git status --porcelain`. Phase 03 changes are uncommitted on `main` on top
-   of `f47480c` (Phase 02). Preserve unrelated untracked files; do not reset/clean.
+2. Verify git state: `git status --porcelain`. Phase 04A changes are uncommitted on `main` on top
+   of `cbbb58f` (Phase 03). Preserve unrelated untracked files; do not reset/clean.
 3. Re-run `flutter analyze` and `flutter test` before changes and record counts (current
-   baseline after Phase 03: 0 errors / 25 warnings / 324 info; 132 pass). Phase 03 physical-device
-   verification is complete (2026-12-21).
+   baseline after Phase 04: 0 errors / 25 warnings / 324 info; 205 pass). Phase 04A
+   physical-device verification is complete; Phase 04B has automated verification plus partial
+   on-device preview verification (stale Dashboard/Timetable, forced refresh, expiry); its
+   sensitive-domain check is covered by automated tests only.
 4. Execute only the next explicitly approved phase; keep changes minimal; add tests in the same
    phase for the matrix in `04_TEST_BASELINE.md`; update `PROJECT_PROGRESS.md` and relevant docs.
 5. If device measurements are needed, ensure the Xiaomi 23027RAD4I is unlocked and awake; use a

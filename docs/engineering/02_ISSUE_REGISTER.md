@@ -46,6 +46,72 @@ afterwards and the real package `com.lputouch.lpu_touch` remained untouched.
 
 ---
 
+## Phase 04B update — Stale-data fallback and offline schedule recovery (2026-12-21, implementation/automated verification complete; on-device preview verification partial)
+
+Finding **N-05 is resolved**. `StudentService._cachedListWithMeta` now attempts a retained
+stale-cache fallback only after a failed normal (non-forced) fetch: it reads the existing cache
+record, accepts only `CacheState.stale`, decodes cached rows strictly, validates/parses them with
+the same timetable/makeup parser, and returns `CacheFetchResult<T>` with `isStale=true` and the
+original `writtenAt`. Expired, invalid, missing, malformed and error-only cached data is never
+served. Manual/forced refreshes bypass both fresh and stale cache reads; failed forced refreshes
+still return `null` and preserve current screen/cache data (Phase 03 behaviour intact).
+`AuthService` added result-returning wrappers for timetable and makeups while preserving existing
+List-returning signatures. Dashboard/Timetable display a clearly labelled
+`ScheduleNotice.staleScheduleMessage(...)` ("You're offline. Showing saved schedule from
+dd/mm HH:mm. Pull down to refresh.") whenever retained schedule data is shown. Only timetable
+(48 h retention) and makeups (24 h) can reach the stale state; announcements, attendance,
+messages, credentials, QR and sensitive categories have no stale window. Profile policy decided:
+no extended retention for personal profile data; its stale branch remains inert; global auth keys
+remain Phase 07.
+
+Verification: 16 production-path offline fallback tests
+(`test/offline_schedule_fallback_test.dart`) and 12 freshness/UI widget tests
+(`test/schedule_freshness_test.dart`); existing tests preserved; **205 passed / 0 failed / 0
+skipped**, 18 files; analyzer unchanged at **0 errors / 25 warnings / 324 info**. On-device
+preview verification passed stale Dashboard/Timetable rendering, forced-refresh update and
+permanently-expired rejection on the Xiaomi device; the sensitive-domain device check was
+invalid in the preview harness (fake transport returned an empty 200) and is covered by the
+automated tests only. Preview package removed; real app data untouched.
+
+---
+
+## Phase 04A update — Cache storage and lifecycle foundation (2026-12-21, implementation/automated/physical verification complete)
+
+Finding **C is resolved**. `CacheService.get()` no longer deletes an expired entry; it returns null
+while the record stays retained until its retention deadline. `getStale()` can now retrieve stale
+schedule data inside its permitted window (timetable 48 h, makeups 24 h), never permanently expired
+or malformed data. Finding **N-08 is partially resolved**: payload and lifecycle metadata are now a
+single versioned record (`lpu_cache_records`, one Hive `put`), legacy entries are read in place and
+removed on rewrite/invalidate, and a failed serialization/null payload leaves the previous valid
+entry intact. There is still no size cap/LRU (Phase 11) and no application-level crash transaction
+beyond Hive's own durability. Finding **N-05 remains open** and is scheduled for Phase 04B: no
+user-visible stale-on-error fallback was enabled; `StudentService._cachedList` still calls only
+`get()`. Finding **H is partially mitigated** for legacy entries: account-scoped `u:<id>:<name>`
+keys are trusted, ambiguous legacy keys are discarded, and the auth globals (`profile`,
+`bearer_token`, `student_qr`) are the only trusted global legacy keys; those globals remain
+unscoped until Phase 07.
+
+New cache semantics: `missing`/`fresh`/`stale`/`expired`/`invalid` states; exact boundaries
+(`now == freshUntil` → stale, `now == discardAfter` → expired); `get()` returns only fresh payloads;
+`getStale()` returns retained data only; `isExpired()` is true for missing/invalid/stale/expired;
+invalid JSON, unsupported schema, missing/wrong metadata, invalid ordering, non-positive TTL and
+timestamps more than 5 minutes in the future are never served; `invalidate()`/`invalidateAll()`
+remove both new and legacy formats. Sensitive names (bearer token, QR, fee/payment, admit card/exam
+attendance, `fee_statement_*`) can never receive an extended retention window. Full design and
+evidence: `06_CACHE_ARCHITECTURE.md`.
+
+Verification: 45 new isolated lifecycle tests in `test/cache_lifecycle_test.dart` (temporary Hive,
+synthetic keys, injected clock), existing Phase 03 tests unchanged, **177 passed / 0 failed / 0
+skipped**, 16 files; analyzer unchanged at **0 errors / 25 warnings / 324 info**. Physical-device
+verification **complete** (2026-12-21) on the Xiaomi `23027RAD4I` (Android 15/API 35) with an
+isolated preview package `com.lputouch.lpu_touch_p04a` using real cache/service code and a fake
+transport: all 11 requested cache checks passed (fresh load/restart, expired miss, retained stale,
+permanent expiry, overwrite, failed-refresh preservation, clearing, legacy read/migration, repeated
+reopening, Phase 03 forced refresh), no Flutter exceptions in logcat, preview removed and the real
+package untouched.
+
+---
+
 ## Phase 02 update — Demo removal and schedule states (2026-12-21)
 
 Finding **A is resolved**. Phase 01 evidence in §1 is historical; current source no longer contains
@@ -71,12 +137,12 @@ until TTL expiry.
 |---|---|---|---|---|
 | A | Production demo timetable flags | **Resolved (Phase 02)** | Phase 01 historical evidence: `timetable_screen.dart:41` `kShowDemoClasses = true` used at `:298`; `dashboard_screen.dart:502` `kShowDemoClassCards = true` used at `:626`. Phase 02 removed both flags, `_demoClasses` lists, demo counts/keys/branches and demo injection; grep under `lib/` finds no demo symbols. | S2 (resolved) |
 | B | `forceRefresh` propagation through Dashboard, TimetableScreen, AuthService, StudentService | **Resolved (Phase 03)** | Phase 01/02 historical evidence: `StudentService.fetchTimetableRows/fetchMakeups` accepted `forceRefresh`, but `AuthService.fetchTimetable`/`fetchMakeupAdjustments` exposed no parameter and screens called them plainly. Phase 03 added `forceRefresh` to both AuthService wrappers and forwards it from Dashboard/Timetable manual refreshes and explicit retries; production-path tests verify cache bypass, cache update, failure preservation and empty replacement with a fake transport. | S2 (resolved) |
-| C | Cache expiration deletes stale entries before `getStale()` can read them | **Confirmed** | `cache_service.dart:72-76`: `if (age > ttl) { await invalidate(key); return null; }` deletes data + ts + ttl. `getStale` (`:81-84`) reads `_d.get(key)` which is now null. `AuthService.fetchProfile` calls `get('profile')` then `getStale('profile')` (`auth_service.dart:361-373`), so the stale-while-revalidate branch can never hit after an expired read | S2 |
+| C | Cache expiration deletes stale entries before `getStale()` can read them | **Resolved (Phase 04A)** | Phase 01/03 historical evidence: `cache_service.dart:72-76` deleted data + ts + ttl on an expired `get()`, so `getStale()` read null. Phase 04A `get()` returns null without deleting; the versioned record keeps the payload until `discardAfterMs`. `getStale()` now returns retained timetable/makeup data inside 48 h/24 h and never permanently expired or malformed data. Covered by `test/cache_lifecycle_test.dart` scenarios 09–18, 25. | S2 (resolved) |
 | D | Shared automatic retry for GET and POST | **Confirmed** | Both `ApiClient.get` (`api_client.dart:161-188`) and `.post` (`:190-218`) call the same `_execute`, whose `while(true)` retries the request closure for `maxRetries = 2` (`ApiConfig.maxRetries`, `:49`) on timeouts/connectionError/unknown-with-null-status (`:232-247`). Any POST (rectification `student_service.dart:139`, feedback/quiz/RMS/laundry etc.) is retried — duplicate-mutation risk | S1 |
 | E | Concurrent auth refresh race conditions | **Confirmed** | `auth_service.dart:42-44` (`_reloginInFlight`, `_lastReloginAt`, 15 s cooldown). `onResponse` skips handling when `_reloginInFlight` (`:64`), and `_silentRelogin` returns `false` immediately when in flight (`:119`) or inside cooldown (`:121-125`). Concurrent 401s therefore fail hard instead of awaiting the in-flight refresh; two genuine expiries <15 s apart are refused; `_reloginInFlight` is a plain bool across async gaps. Original request is rejected, not replayed (`:70-78`, `:97-99`) | S1 |
 | F | Logout deletes the installation device identifier | **Confirmed** | `logout()` → `await _storage.deleteAll()` (`auth_service.dart:680-684`) removes `lpu_deviceId` (`:237`). `_deviceIdCache` (`:238`) masks this only until process death; next cold start `getDeviceId()` (`:240-255`) generates a new `flutter-<uuid>`, so UMS sees a new device after logout/relogin | S2 |
 | G | Sensitive response logging | **Partially resolved** | Broad response logging was mostly removed (login logs status/length/key **names** only, `:271,279,295`), but `auth_service.dart:67` still prints the full `response.data` body whenever the session-expiry detector fires. `print` is not stripped in release (87 `avoid_print` diagnostics); profile name is printed at `:439` | S2 |
-| H | Account-specific data stored under global cache keys | **Confirmed** | Auth-owned keys have no user segment: `'profile'` (`:361,368,438`), `'bearer_token'` (`:512,536,559`), `'student_qr'` (`:552,576`). `login()` invalidates only `'profile'` (`:334`) — a second account in the same process can consume the previous account's bearer token / QR. Domain caches are already scoped via `ApiClient.cacheKey` → `u:<userId>:<name>` (`api_client.dart:121-124`). `NotificationService` seen-lists `seen_announcements`/`seen_messages` (`notification_service.dart:11-12`) are also global across accounts | S2 |
+| H | Account-specific data stored under global cache keys | **Partially resolved (Phase 04A)** | Phase 01 historical evidence: auth-owned keys have no user segment: `'profile'` (`:361,368,438`), `'bearer_token'` (`:512,536,559`), `'student_qr'` (`:552,576`); `login()` invalidated only `'profile'`. Domain caches are already scoped via `ApiClient.cacheKey` → `u:<userId>:<name>` (`api_client.dart:121-124`). Phase 04A discards ambiguous legacy ownership: only account-scoped legacy keys and the historical auth globals (`profile`, `bearer_token`, `student_qr`) are trusted; full account isolation/redesign of those globals remains Phase 07. `NotificationService` seen-lists `seen_announcements`/`seen_messages` (`notification_service.dart:11-12`) remain global across accounts | S2 |
 | I | Missing `/attendance` route in dock route tracking | **Confirmed** | `_mainRoutes = {'/', '/dashboard', '/timetable', '/profile', '/login'}` (`main.dart:24`). Dock passes `'/attendance'` (`:349, :492`). `_DockObserver._shouldHide` returns `true` for `/attendance` (`:30-41`) → `modalDepth` increments on entering the Attendance tab and never decrements on `pushReplacement` away, so the dock slides out permanently after visiting Attendance | S2 |
 | J | `pushReplacement`-based root navigation | **Confirmed** | `navigateTo` → `navigatorKey.currentState?.pushReplacement(_createRoute(...))` (`main.dart:373-375`) for every dock switch; back stack holds a single tab root; no persistent shell (`IndexedStack`/`ShellRoute` absent) | S2 |
 | K | Fixed 180 px swipe displacement | **Confirmed** | `main.dart:704` `static const double _maxDrag = 180.0;`; clamp applied at `:738-740`; no width/DPR-relative factor | S3 |
@@ -148,10 +214,10 @@ No `unused_local_variable` for imports beyond the above. There are **no** compil
 | N-02 | `sessionRefreshes` is incremented after silent re-login but **never listened to**; screens keep showing stale/error state after a refresh | `auth_service.dart:47,70,98`; grep shows no consumer in `lib/` | S2 |
 | N-03 | Session-expired HTTP 200 responses reject the original request with synthetic `DioException` instead of replaying it; `ApiClient._execute` then surfaces "Server error" to screens | `auth_service.dart:69-78`; `api_client.dart:232-262` | S2 |
 | N-04 | `validateSession()` returns `false` on network failure, so launching offline with a valid stored session routes straight to `LoginScreen` (no offline/cache-first session restore) | `auth_service.dart:619-656` (return false at `:653`); `main.dart:130-146` | S2 |
-| N-05 | `_cachedList` has no stale-on-error fallback: `get()` miss/failure throws even when `getStale()` would have data; combined with C this removes offline/degraded operation | `student_service.dart:31-48`; `cache_service.dart:65-84` | S2 |
+| N-05 | `_cachedList` has no stale-on-error fallback: `get()` miss/failure throws even when `getStale()` would have data; combined with C this removes offline/degraded operation | `student_service.dart:31-48`; `cache_service.dart:65-84` | S2 (**resolved, Phase 04B**; `_cachedListWithMeta` falls back only on non-forced failure and only to `CacheState.stale` retained data for timetable/makeups, validates/parses before returning, never serves expired/invalid/non-opted data; screens label saved data with timestamp notice; forced refresh still bypasses cache) |
 | N-06 | `NotificationService.refresh()` triggers full `fetchAnnouncements()` + `fetchMyMessages()` on **every** Dashboard creation (each return to Home recreates Dashboard via `pushReplacement`), and `seen_*` lists are never account-scoped; `clearAll()` unused | `dashboard_screen.dart:92, 110-113`; `notification_service.dart:23-58,99-105`; `main.dart:373` | S2 |
 | N-07 | No app lifecycle observer anywhere: no `WidgetsBindingObserver`/`didChangeAppLifecycleState`; timers (`quiz_screen.dart:354`, `back_to_basics_screen.dart:633`) and animations keep running while backgrounded; no foreground resume refresh | grep across `lib/` returns nothing | S3 |
-| N-08 | `CacheService.set` writes data/ts/ttl in three separate Hive operations, no atomicity and no size cap/LRU; a crash between writes leaves orphaned data or metadata; `invalidateAll()` clears all users' caches only on logout/settings | `cache_service.dart:55-59,101-104` | S3 |
+| N-08 | `CacheService.set` writes data/ts/ttl in three separate Hive operations, no atomicity and no size cap/LRU; a crash between writes leaves orphaned data or metadata; `invalidateAll()` clears all users' caches only on logout/settings | `cache_service.dart:55-59,101-104` | S3 (**partially resolved, Phase 04A**; one versioned record per key = single Hive `put` in `lpu_cache_records`; legacy read in place and removed on rewrite/invalidate; failed serialization/null leaves old data intact; no size cap/LRU yet — Phase 11; Hive durability only, no app-level transaction claimed) |
 | N-09 | `main()` destroys credentials/cache on every Linux launch (`if (Platform.isLinux) await AuthService().logout()`), making desktop runs always signed out and hiding desktop session bugs | `main.dart:80-83` | S3 (dev) |
 | N-10 | `GlobalLayout._handleForceLogout` navigates to `/login` and shows SnackBar using `context` inside an async-triggered listener; active index is not reset on forced logout path unless notifier chain fires | `main.dart:305-321` | S3 |
 | N-11 | `_DockObserver` depth accounting is fragile: `didPush`/`didPop`/`didRemove` use different predicates and a plain int with `.clamp`, so any route push/pop mismatch (e.g. `pushReplacement` from hidden tab, nested navigators, dialogs) permanently offsets dock visibility | `main.dart:26-61`, `:431-440` | S3 |

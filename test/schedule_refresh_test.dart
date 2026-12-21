@@ -7,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:lpu_touch/screens/dashboard_screen.dart';
 import 'package:lpu_touch/screens/timetable_screen.dart';
 import 'package:lpu_touch/services/auth_service.dart';
+import 'package:lpu_touch/services/cache_fetch_result.dart';
 import 'package:lpu_touch/services/notification_service.dart';
 import 'package:lpu_touch/utils/timetable_parser.dart';
 import 'package:lpu_touch/widgets/schedule_notice.dart';
@@ -89,6 +90,15 @@ class _FakeAuthService implements AuthService {
   }
 
   @override
+  Future<CacheFetchResult<List<dynamic>>?> fetchTimetableResult({
+    bool forceRefresh = false,
+  }) async {
+    final data = await fetchTimetable(forceRefresh: forceRefresh);
+    if (data == null) return null;
+    return CacheFetchResult<List<dynamic>>(data);
+  }
+
+  @override
   Future<List<dynamic>?> fetchMakeupAdjustments({
     bool forceRefresh = false,
   }) async {
@@ -102,6 +112,16 @@ class _FakeAuthService implements AuthService {
     if (makeupThrows) throw Exception('makeup failure');
     if (makeupFails) return null;
     return makeups;
+  }
+
+  @override
+  Future<CacheFetchResult<List<dynamic>>?> fetchMakeupAdjustmentsResult({
+    bool forceRefresh = false,
+  }) async {
+    final data =
+        await fetchMakeupAdjustments(forceRefresh: forceRefresh);
+    if (data == null) return null;
+    return CacheFetchResult<List<dynamic>>(data);
   }
 
   @override
