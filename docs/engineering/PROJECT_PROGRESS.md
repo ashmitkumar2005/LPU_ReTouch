@@ -1,0 +1,421 @@
+# PROJECT PROGRESS — LPU ReTouch architectural stabilization (24 phases)
+
+Last updated: **Phase 01 complete (2026-12-21)**.
+Baseline commit: `b79d7ccc8a175350f072e451f02569f6c0c88d88` (branch `main`, tracked tree clean).
+Authoritative reference for all future phases: this `docs/engineering/` directory.
+
+**Rule for future agents:** update this file at the end of every phase; preserve existing
+functionality; never include credentials, tokens, personal data or sensitive screenshots in docs
+or tests. Make minimal targeted edits consistent with surrounding code. Run `flutter analyze` and
+`flutter test` before/after each change and record deltas.
+
+---
+
+## Status checklist
+
+Legend: `[x]` complete · `[~]` in progress · `[ ]` not started · `[!]` blocked.
+Phase 01 is the **only** completed phase. Do not begin Phase 02 without explicit instruction.
+
+- [x] **01 Project baseline** — COMPLETE (this phase)
+- [ ] 02 Demo data removal
+- [ ] 03 Manual refresh repair
+- [ ] 04 Cache lifecycle repair
+- [ ] 05 HTTP retry safety
+- [ ] 06 Authentication concurrency
+- [ ] 07 Credential and account isolation
+- [ ] 08 Request deduplication
+- [ ] 09 Shared schedule repository
+- [ ] 10 Shared application state
+- [ ] 11 Memory and cache optimization
+- [ ] 12 Persistent main shell
+- [ ] 13 Interactive page navigation
+- [ ] 14 Navigation state preservation
+- [ ] 15 Dock synchronization
+- [ ] 16 Motion physics
+- [ ] 17 Design token consolidation
+- [ ] 18 Neumorphic rendering
+- [ ] 19 Bevel rendering optimization
+- [ ] 20 Component consistency
+- [ ] 21 Widget rendering optimization
+- [ ] 22 Adaptive motion
+- [ ] 23 Memory, battery and APK optimization
+- [ ] 24 Production readiness
+
+---
+
+## Phase 01 — Project baseline (COMPLETE)
+
+**Scope executed:** read-only audit; no application source, tests, dependencies, assets, UI,
+navigation, auth, cache, network, signing or goldens changed. Only `docs/engineering/` created.
+
+**Deliverables:**
+- `docs/engineering/00_PROJECT_BASELINE.md` — git/env/source/dependency/build/analysis/test
+  baseline and integrity confirmation.
+- `docs/engineering/01_ARCHITECTURE_INVENTORY.md` — 15-point architecture inventory with lines,
+  ownership overlaps, circular dependencies.
+- `docs/engineering/02_ISSUE_REGISTER.md` — classification of prior findings A–T + 349 analyzer
+  diagnostics by severity + newly discovered issues N-01…N-19.
+- `docs/engineering/03_PERFORMANCE_BASELINE.md` — device/build/asset measurements and
+  runtime launch, startup trace, frame, memory, CPU measurements with method/caveats.
+- `docs/engineering/04_TEST_BASELINE.md` — 81/81 tests pass, per-file coverage, missing regression
+  matrix.
+- `docs/engineering/05_DESIGN_SYSTEM_INVENTORY.md` — tokens, typography, fonts, neumorphism,
+  motion inventory, adherence gaps.
+- `docs/engineering/PROJECT_PROGRESS.md` — this file.
+
+**Results:**
+- Git: `main` @ `b79d7ccc8a175350f072e451f02569f6c0c88d88`; **tracked tree clean**; 11 untracked
+  files (official xapk, ai-essay, prototype html, 8 golden-failure PNGs).
+- `flutter analyze`: **0 errors, 25 warnings, 324 info = 349** (all pre-existing; 0 introduced).
+- `flutter test`: **81 passed / 0 failed / 0 skipped**, 12 files, ≈3 s; 67 unit, 14 widget,
+  2 golden.
+- Source: 95 Dart files / 29,090 lines in `lib/`; 48 screens / 18,455 lines; 14 services / 3,814;
+  9 models / 2,388; 13 widgets / 2,457; 2 utils / 547; 3 theme / 515; `main.dart` 784.
+- Env: Flutter 3.41.4 (rev ff37bef603), Dart 3.11.1, DevTools 2.54.1, OpenJDK 17.0.21.1,
+  Gradle 8.11.1, AGP 8.9.1, Kotlin 2.1.0, NDK 27.0.12077973, targetSdk 36 / minSdk 24, SDK
+  platforms 34/35/36/37.0. Device: Xiaomi 23027RAD4I Android 15 API 35, 1080×2400 120 Hz, 5.77 GB
+  RAM, wireless `192.168.1.5:37209` (unlocked and driven for runtime measurements).
+- Runtime baseline (details/caveats in `03_PERFORMANCE_BASELINE.md`):
+  - Release launch: cold 738 ms median (706–791, n=5), warm 115 ms median (110–131, n=5).
+  - Profile startup trace: first frame built 677.9 ms, rasterized 744.4 ms.
+  - Frame timings (VM timeline, profile, 12 scenarios with frames; idle 60 s = 0 frames):
+    UI p50 0.40–1.00 ms, UI over-budget ≤1.2 %; raster p50 3.93–13.24 ms, over-budget 24.7–100 %
+    (lowest: Home→Timetable 24.7 %, Attendance list scroll 30.1 %).
+  - CPU: idle ≈0.08 % of one core (release), 0.4 % (profile); scroll burst peak 83 % of one core.
+  - Memory: release idle 170–204 MB PSS, peak 212.9 MB across 24 rapid tab switches (no monotonic
+    growth); profile session rose 232.8 → 343.5 MB PSS (465.1 MB RSS), fell to 262.0 MB after
+    background→foreground — flagged for Phase 11/23 follow-up, not confirmed leak.
+- Release APK: 72,233,609 bytes; 73.4 % native libs across 3 ABIs (incl. x86_64), 23.2 % fonts
+  (18.3 MB uncompressed); R8 minify on, resource shrinking not configured; **debug-signed**.
+- Repo dead assets: ≈15.8 MB unused/duplicate fonts (`assets/fonts/SF-Pro/` duplicate 6.85 MB,
+  4 SF Pro Rounded files ≈9.2 MB, 0-byte `Virgo.ttf`).
+- Prior audit findings: **18 Confirmed, 2 Partially resolved** (B, G); see register. Key high-severity: POST retried by shared `_execute` (D), auth refresh race
+  (E), debug signing (S), missing `/attendance` route hiding the dock (I), demo flags on (A),
+  `forceRefresh` not reaching timetable/makeup (B), cache expiration deleting stale data (C).
+- New high/medium findings: sessionRefreshes never observed (N-02), original request rejected on
+  refresh instead of replayed (N-03), offline launch routes to login (N-04), no stale-on-error
+  fallback (N-05), notification refresh does 2 fetches on every dashboard creation + global seen
+  lists (N-06), no app lifecycle observer (N-07), destructive Linux launch logout (N-09), fragile
+  dock depth tracking (N-11).
+
+**Remaining issues:** see `02_ISSUE_REGISTER.md` §1–§3 (all unfixed by design).
+**Relevant files:** all listed in `01_ARCHITECTURE_INVENTORY.md` §16 and `02_ISSUE_REGISTER.md` §5.
+**Rollback:** HEAD `b79d7cc…` remains the application baseline; reverting Phase 01 is simply
+deleting `docs/engineering/` (no tracked source changed). Checkpoint manifest saved outside the
+repo at `/tmp/opencode/phase01_baseline.txt`.
+
+**Blockers carried forward:**
+1. Runtime measurements come from one physical device (Xiaomi 23027RAD4I) in a single session;
+   profile-mode PSS climbed 232.8 → 343.5 MB during the scripted interaction run (release 24-switch
+   test showed no monotonic growth) — investigate in Phase 11/23 with repeated runs.
+2. No mocking/HTTP seam exists for auth/cache/navigation tests — Phase 03+ should design test
+   fakes without adding unnecessary dependencies (or justify one in `dev_dependencies`).
+3. Live credentials must not be used for automated API tests; all endpoint behaviour must be
+   verified against `docs/OFFICIAL_API_INVENTORY.md` and fake responses.
+4. Demo flags intentionally left `true` in Phase 01 (no changes allowed).
+5. `dumpsys gfxinfo` / `SurfaceFlinger --latency` are unusable on this Impeller stack; future frame
+   measurements must use a profile build + VM-service timeline as recorded in
+   `03_PERFORMANCE_BASELINE.md`.
+
+---
+
+## Phase 02 — Demo data removal (NOT STARTED)
+
+- **Goal:** remove production demo timetable flags (`kShowDemoClasses`,
+  `kShowDemoClassCards`) and sample rows so real/empty states show.
+- **Known locations:** `lib/screens/timetable_screen.dart:39-48,298` (demo list/CSE rows);
+  `lib/screens/dashboard_screen.dart:499-553,626` (`_demoClasses`, CSE202/205/276 rows).
+- **Remaining from baseline:** both flags are currently `true` (finding A).
+- **Tests to add:** empty schedule renders "No classes today"/"Timetable unavailable", not demo
+  rows; dashboard+timetable empty states; golden/update only if visuals intentionally change
+  (`class_card_preview`/`quick_access_preview` must not change without cause).
+- **Acceptance:** `rg kShowDemo` returns nothing; analyzer/test baseline stays green.
+- **Rollback:** baseline commit + tests.
+
+## Phase 03 — Manual refresh repair (NOT STARTED)
+
+- **Goal:** ensure pull-to-refresh genuinely bypasses caches and propagates `forceRefresh`.
+- **Known locations:** `lib/services/auth_service.dart:444-467` (no `forceRefresh` on
+  `fetchTimetable`/`fetchMakeupAdjustments`, wrappers swallow errors); `lib/services/student_service.dart:31-48,159-190`;
+  `lib/screens/dashboard_screen.dart:105-155,148`; `lib/screens/timetable_screen.dart:59-79,174-177`;
+  attendance/fees/results etc. already pass `forceRefresh` per README §13.
+- **Remaining issue:** finding B; plus `validateSession` probe in timetable refresh
+  (`timetable_screen.dart:63-65`) is a blocking network call.
+- **Tests:** fake service/characterization tests for forceRefresh propagation; manual refresh
+  after TTL; no duplicate fetch.
+- **Acceptance:** manual refresh updates data regardless of cache age; all wrapper APIs consistent.
+
+## Phase 04 — Cache lifecycle repair (NOT STARTED)
+
+- **Goal:** fix stale-while-revalidate retention and robust cache semantics.
+- **Known locations:** `lib/services/cache_service.dart:55-99` (get deletes stale entry, three
+  non-atomic writes, no size cap); `student_service.dart:31-48` (no stale fallback);
+  `auth_service.dart:358-374` (profile path calling get then getStale — broken by C);
+  `api_client.dart:121-124` (key scoping).
+- **Remaining issues:** C, N-05, N-08; account-scoped keys in Phase 07.
+- **Tests:** TTL expiry + getStale contract, invalidate/invalidateAll, stale-on-error fallback,
+  crash-safe semantics (meta/data both or neither), cache key isolation.
+- **Acceptance:** expired data remains retrievable via getStale until overwritten/invalidated;
+  network failures can serve stale data; tests green.
+
+## Phase 05 — HTTP retry safety (NOT STARTED)
+
+- **Goal:** never automatically retry non-idempotent mutations; make retry policy explicit.
+- **Known locations:** `lib/services/api_client.dart:161-218` (get/post share `_execute`),
+  `:222-264` (retry loop `maxRetries=2`), `:44-50`; all `ApiClient.post` callers
+  (student_service rectification/history, academic quiz submit, fee consent/undertaking,
+  campus save passes/laundry/appointments, engagement feedback/RMS/minor polling/edurov etc.).
+- **Remaining issue:** finding D (S1) — POST retried on timeout/unknown.
+- **Tests:** POST timeout not retried (exactly 1 attempt); GET transient retried up to 2 with
+  backoff; idempotency-key policy if added; 401/expired mapping.
+- **Acceptance:** no duplicate submission possible from retry loop; GET resilience preserved.
+
+## Phase 06 — Authentication concurrency (NOT STARTED)
+
+- **Goal:** single shared refresh future; no cooldown false negatives; replay original request
+  after successful refresh; notify screens via `sessionRefreshes`.
+- **Known locations:** `lib/services/auth_service.dart:42-149` (`_reloginInFlight` bool,
+  cooldown 15 s, immediate false for waiters, synthetic rejection `:70-78`, 401 pass-through
+  `:94-105`, `login` side-effects `:326-340`); `lib/main.dart:130` (`validateSession`);
+  `lib/services/api_client.dart:232-262` (error mapping); no listeners for `sessionRefreshes`.
+- **Remaining issues:** E, N-02, N-03, N-16.
+- **Tests:** N simultaneous 401/expired-body → 1 login, all waiters proceed; refresh failure →
+  single forceLogout; no cooldown blind spot for genuinely new expiry; no nested interceptor
+  recursion; `validateSession` offline/refused behaviours defined.
+- **Acceptance:** deterministic single-flight refresh, queued request replay, listeners notified;
+  tests green.
+
+## Phase 07 — Credential and account isolation (NOT STARTED)
+
+- **Goal:** no cross-account cache leaks; sensible logout/device-id policy.
+- **Known locations:** `lib/services/auth_service.dart:334` (login invalidates only `profile`),
+  `:361-373,438` (`profile`), `:512-576` (`bearer_token`, `student_qr`), `:237-255`
+  (`lpu_deviceId`/`_deviceIdCache`), `:680-684` (`logout` deleteAll wipes device id);
+  `lib/services/notification_service.dart:11-12,60-84` (global seen lists);
+  `lib/services/quick_access_service.dart:10` (global prefs key); `lib/main.dart:81-83` (Linux
+  auto logout).
+- **Remaining issues:** F, H, G (logging), N-01, N-06, N-09.
+- **Tests:** per-account key namespacing for all cached values (incl. bearer/QR/profile/seen/quick
+  access), login switch isolation, logout clearing + device id contract, no credentials/PII in
+  logs.
+- **Acceptance:** account A's data never visible to B in same process; documented device-id
+  lifecycle; logging redacted.
+
+## Phase 08 — Request deduplication (NOT STARTED)
+
+- **Goal:** coalesce identical in-flight requests and avoid duplicate fetches from multiple
+  screens/services.
+- **Known locations:** `lib/services/api_client.dart` (no in-flight map); `student_service.dart`
+  per-call cache; `notification_service.dart:28-29` calls announcements/messages independently;
+  `dashboard_screen.dart:110-123,148` + `timetable_screen.dart:76-79`; `auth_service.dart:337`
+  background `fetchProfile`.
+- **Remaining issue:** N-06 / architecture overlap (no dedup).
+- **Tests:** concurrent same-key GET → 1 HTTP call; refresh/forceRefresh semantics; no dedup for
+  mutations; page revisits hit cache not network.
+- **Acceptance:** measurable reduction in duplicate requests (unit-level with fake adapter).
+
+## Phase 09 — Shared schedule repository (NOT STARTED)
+
+- **Goal:** single source of truth for timetable/makeups (and parsed weekday groups) shared by
+  Dashboard and TimetableScreen.
+- **Known locations:** `lib/screens/timetable_screen.dart:51-172,264` (grouping in build, selected
+  day reset), `lib/screens/dashboard_screen.dart:555-660` (independent parse),
+  `lib/services/student_service.dart:159-190`, `lib/utils/timetable_parser.dart`.
+- **Remaining issue:** O (repeated grouping) and duplicate parsing/fetching.
+- **Tests:** grouping computed once per data change; makeup placement; both screens render same
+  data; empty/placeholder rows.
+- **Acceptance:** no regex/grouping in `build`; shared repository consumes service/cache.
+
+## Phase 10 — Shared application state (NOT STARTED)
+
+- **Goal:** introduce a lightweight shared state layer (without unnecessary heavy dependencies)
+  for user/session/menus/schedule/badges, respecting existing patterns.
+- **Known locations:** `lib/main.dart:261-538` (`GlobalLayout` local `_activeIndex`), services'
+  `ValueNotifier`s, all screens construct singletons directly; unused `provider`/`riverpod`
+  declared.
+- **Tests:** state updates propagate (login/logout, refresh, schedule reload), no duplicate
+  service instances, widget rebuild scope.
+- **Acceptance:** defined ownership for cross-screen state; screens don't duplicate shared
+  fetches; existing behavior preserved.
+
+## Phase 11 — Memory and cache optimization (NOT STARTED)
+
+- **Goal:** bound memory/cache growth (Hive size limits/eviction, image/fonts, controller
+  disposal, pagination/lazy lists).
+- **Known locations:** `cache_service.dart` (no size cap, invalidation), screens holding large raw
+  lists, `liquid_search_overlay.dart` (BackdropFilter), `record_list.dart`/scroll lists,
+  33 controllers, repeating shimmer/splash.
+- **Tests:** cache bound/eviction; no leaked controllers/timers; scroll rebuild counts.
+- **Acceptance:** documented cache/memory limits with unit tests; no unbounded growth on repeated
+  navigation (profile-mode RSS; baseline profile-session PSS 232.8 → 343.5 MB recorded in
+  `03_PERFORMANCE_BASELINE.md`).
+
+## Phase 12 — Persistent main shell (NOT STARTED)
+
+- **Goal:** keep the four tab screens alive (e.g. IndexedStack/StatefulShellRoute pattern) instead
+  of `pushReplacement` per switch.
+- **Known locations:** `lib/main.dart:338-376` (pushReplacement root nav), `:373`; all four tab
+  screens' `initState` loads; `GlobalLayout` `_activeIndex`.
+- **Remaining issue:** J, N-19 (state lost on every switch).
+- **Tests:** switching tabs preserves state (selected day, scroll, loaded data); no refetch;
+  back behavior; logout stack clear.
+- **Acceptance:** tab instances/state survive switching; navigation transitions remain smooth.
+
+## Phase 13 — Interactive page navigation (NOT STARTED)
+
+- **Goal:** interactive (gesture-driven) page transitions aligned with dock swipes.
+- **Known locations:** `lib/main.dart:692-783` (`TabSwipeArea`), `:378-404` (`_createRoute`),
+  `:360-376` (navigateTo delay), `:541-646` (LiquidHighlighter).
+- **Remaining issue:** K, L, M, N.
+- **Tests:** swipe distance/velocity thresholds, cancel/snap-back, no double navigation, route
+  direction, edge cases (first/last tab), debounce.
+- **Acceptance:** gesture physics/tests defined; no fixed artificial delay.
+
+## Phase 14 — Navigation state preservation (NOT STARTED)
+
+- **Goal:** restore tab/sub-page state across process recreation and tab switches; deep-linkable
+  routes where useful.
+- **Known locations:** `lib/main.dart` (no RouteInformationParser/restoration), all screens
+  recreated, `MenuRouter.open` unnamed routes (`lib/utils/menu_router.dart:362-370`).
+- **Tests:** state restoration after tab switch/background; selected sub-page route naming;
+  logout resets state; back stack correctness.
+- **Acceptance:** return-to-tab preserves UI state; named routes consistent.
+
+## Phase 15 — Dock synchronization (NOT STARTED)
+
+- **Goal:** single source of truth for tab route names/indices; dock visibility reliable on all
+  routes, popups, replacements; correct active pill.
+- **Known locations:** `lib/main.dart:24` (`_mainRoutes` missing `/attendance`), `:26-61`
+  `_DockObserver`, `:338-358` `navigateToIndex`, `:431-520` dock, `lib/utils/menu_router.dart:362-370`.
+- **Remaining issue:** I, N-11, N-17.
+- **Tests:** dock hidden/shown for each route (incl. `/attendance`, popups, sub-pages, named/
+  unnamed), depth consistency after replacements, active index after swipe/tap/profile async.
+- **Acceptance:** no stuck/leaked hidden dock; every main tab route tracked.
+
+## Phase 16 — Motion physics (NOT STARTED)
+
+- **Goal:** consistent, interruptible motion with defined spring/timing curves.
+- **Known locations:** `main.dart:541-646` (spring), `:378-404` (route), `:692-783` (swipe),
+  `lib/widgets/animated_list_item.dart`, `shimmer_loading.dart`, `liquid_search_overlay.dart`,
+  `profile_screen.dart`, `login_screen.dart`.
+- **Tests:** animation controllers disposed, no leaking timers, no rebuild storms, golden frames
+  only when intended.
+- **Acceptance:** motion spec documented and implemented via tokens.
+
+## Phase 17 — Design token consolidation (NOT STARTED)
+
+- **Goal:** single source of truth for colors/spacing/radius/type/shadow/duration; remove raw
+  literals and deprecated `withOpacity`.
+- **Known locations:** `lib/core/theme/design_tokens.dart` (incl. `withOpacity` static fields),
+  `app_theme.dart`, `app_text_styles.dart`; 582 `Colors.*` + 51 `Color(0x…)` usages across
+  screens/widgets; examples in `05_DESIGN_SYSTEM_INVENTORY.md` §5.
+- **Remaining issue:** Q; plus dark theme token gap (N-14).
+- **Tests:** golden/visual regression after intentional changes; analyzer clean of
+  deprecated_member_use; token usage lint/check.
+- **Acceptance:** no raw colors/durations outside tokens where avoidable; goldens updated only
+  deliberately.
+
+## Phase 18 — Neumorphic rendering (NOT STARTED)
+
+- **Goal:** resolve visual fidelity vs performance: decide blurred vs unblurred inset strokes,
+  consistent lighting presets, fewer per-card costs.
+- **Known locations:** `lib/widgets/neumorphic_surface.dart:134-325` (`lite` default, `_paintLite`,
+  `_innerShadow`, grain), 34 call sites across 21 files.
+- **Remaining issue:** R (unblurred strokes) + surface palette inconsistency.
+- **Tests:** golden comparisons for both painters on representative surfaces; paint timing under
+  profile mode.
+- **Acceptance:** documented decision, visual reference match, no frame regressions.
+
+## Phase 19 — Bevel rendering optimization (NOT STARTED)
+
+- **Goal:** cache/reuse bevel/neumorphic layer recordings or `Picture`s; reduce shader/blur passes
+  further for low-end devices.
+- **Known locations:** `neumorphic_surface.dart` painters, `RepaintBoundary` 8 sites; static
+  `_grainTile` pattern.
+- **Tests:** golden equality after optimization; benchmark profile-mode frame durations.
+- **Acceptance:** same visual output, fewer paint/raster costs measured.
+
+## Phase 20 — Component consistency (NOT STARTED)
+
+- **Goal:** unify cards, chips, buttons, skeletons, empty/error states across 48 screens.
+- **Known locations:** `lib/widgets/record_list.dart`, `dynamic_fields.dart`,
+  `error_retry_widget.dart`, `shimmer_loading.dart`, `sub_page_scaffold.dart`, `app_card.dart`,
+  `timetable_class_card.dart`, all screens; README §15 widget reference.
+- **Tests:** widget tests for shared components; golden previews updated intentionally.
+- **Acceptance:** screen layouts use shared components; duplicate styles removed.
+
+## Phase 21 — Widget rendering optimization (NOT STARTED)
+
+- **Goal:** remove shrinkWrap grids/eager layouts and rebuild-time work.
+- **Known locations:** `dashboard_screen.dart:188,462,654,892` (`shrinkWrap` inside
+  `SingleChildScrollView`), `timetable_screen.dart:99-145,264` (grouping in build), list builders,
+  `AnimatedListItem` usage.
+- **Remaining issue:** O, P; static risks in `03_PERFORMANCE_BASELINE.md` §4.
+- **Tests:** widget tests for layout correctness; profile-mode frame measurements before/after.
+- **Acceptance:** sliver/lazy layouts where appropriate; no data transformation in build.
+
+## Phase 22 — Adaptive motion (NOT STARTED)
+
+- **Goal:** respect reduced motion, device performance tiers, and backgrounding.
+- **Known locations:** all `AnimationController`s (33 refs/9 files), `ShimmerLoading`,
+  `_PremiumSplash`, `TabSwipeArea`, route transitions; no `WidgetsBindingObserver` or
+  `MediaQuery.disableAnimations` usage.
+- **Remaining issue:** N-07 + no reduced-motion support.
+- **Tests:** lifecycle observer pauses/resumes timers & animations; reduced-motion disables
+  non-essential animations; timers cancelled on dispose.
+- **Acceptance:** battery/CPU lower in background; accessibility setting honored.
+
+## Phase 23 — Memory, battery and APK optimization (NOT STARTED)
+
+- **Goal:** reduce release APK size, startup time, idle battery/memory.
+- **Known locations:** `android/app/build.gradle.kts` (no ABI splits/filters, no shrinkResources),
+  `pubspec.yaml` (7 unused deps; 8 SF Pro fonts ≈18 MB; cupertino_icons font),
+  `assets/` dead fonts ≈15.8 MB, signing, `main.dart` startup await chain, `validateSession`
+  blocking splash, `connectivity_plus` listener, repeating animations.
+- **Remaining issue:** build/asset baseline in `03_PERFORMANCE_BASELINE.md`; signing S/T.
+- **Tests:** build size report, startup trace, split APK verification, analyzer/test baseline.
+- **Acceptance:** measured APK/startup/memory/battery improvements without regressions; store
+  signing configured with user-supplied keystore (never commit secrets).
+
+## Phase 24 — Production readiness (NOT STARTED)
+
+- **Goal:** signing, release checklist, crash/log hygiene, privacy, version consistency, offline
+  behaviour, store readiness.
+- **Known locations:** `android/app/build.gradle.kts:42-46` (debug signing TODO),
+  `AndroidManifest.xml:7` (label `lpu_touch`), `settings_screen.dart:201` (v2.0 vs 1.0.0+1),
+  print logging across services, backup flags, README disclaimer.
+- **Remaining issues:** S, T, G/N-01, N-15; all docs.
+- **Tests:** release build install/launch/full sweep on unlocked device; no PII in logs; no
+  crashes; regression matrix.
+- **Acceptance:** signed release, consistent version/brand, verified device sweep, all prior
+  phase tests green.
+
+---
+
+## Cross-phase dependency map
+
+```
+01 baseline ─┬─► 02 demo removal
+             ├─► 03 refresh repair ─► 04 cache lifecycle ─► 08 dedupe
+             ├─► 05 POST retry safety
+             ├─► 06 auth concurrency ─► 07 credential isolation
+             ├─► 09 shared schedule ─► 10 shared state ─► 12 persistent shell ─► 14 state preservation
+             ├─► 13 navigation ─► 15 dock sync ─► 16 motion physics ─► 22 adaptive motion
+             ├─► 17 design tokens ─► 18 neumorphic ─► 19 bevel optimization ─► 20 component consistency
+             ├─► 21 widget rendering optimization ─► 23 memory/battery/APK ─► 24 production readiness
+             └─► 11 memory/cache optimization
+```
+
+## Handoff protocol for next agent
+
+1. Read `docs/engineering/00_PROJECT_BASELINE.md`, `02_ISSUE_REGISTER.md`, and this file.
+2. Verify git state: `git status --porcelain`; expect baseline commit `b79d7cc…` plus these docs.
+   Do not commit/push unless asked; do not reset/clean.
+3. Re-run `flutter analyze` and `flutter test` before changes and record counts (0 errors /
+   25 warnings / 324 info; 81 pass).
+4. Execute only the next explicitly approved phase; keep changes minimal; add tests in the same
+   phase for the matrix in `04_TEST_BASELINE.md`; update `PROJECT_PROGRESS.md` and relevant docs.
+5. If device measurements are needed, ensure the Xiaomi 23027RAD4I is unlocked and awake; use a
+   `--profile` build + VM-service timeline (`Animator::BeginFrame` UI / `Rasterizer::DoDraw` raster)
+   as in `03_PERFORMANCE_BASELINE.md`; never report debug-mode or invented numbers.
+6. Record rollback notes per phase.

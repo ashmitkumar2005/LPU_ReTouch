@@ -1,0 +1,130 @@
+# 02 — Issue Register (verification of prior findings + static diagnostics)
+
+Phase 01 is **read-only** on application code. Nothing in this register was fixed.
+Severity: **S1** critical data/session risk · **S2** high user-visible defect · **S3** medium ·
+**S4** low/housekeeping.
+
+---
+
+## 1. Verification of the 20 audit findings (A–T)
+
+| ID | Finding | Classification | Evidence (current source) | Severity |
+|---|---|---|---|---|
+| A | Production demo timetable flags | **Confirmed** | `lib/screens/timetable_screen.dart:41` `static const bool kShowDemoClasses = true;` used at `:298`; `lib/screens/dashboard_screen.dart:502` `static const bool kShowDemoClassCards = true;` used at `:626` to inject CSE202/205/276/301 sample rows when the day is empty | S2 |
+| B | `forceRefresh` propagation through Dashboard, TimetableScreen, AuthService, StudentService | **Partially resolved** | `StudentService.fetchTimetableRows/fetchMakeups/fetchAnnouncements/fetchMessages` accept `forceRefresh` (`student_service.dart:159-208,230-244`); `DashboardScreen._load` passes it only to `fetchProfile` (`dashboard_screen.dart:148`) and calls `fetchTimetable()`/`fetchMakeupAdjustments()` without it (`:120-123`); `TimetableScreen._load` only calls `validateSession()` then plain fetches (`timetable_screen.dart:59-79`); `AuthService.fetchTimetable()` (`auth_service.dart:444-451`) and `fetchMakeupAdjustments()` (`:459-467`) expose **no** `forceRefresh` parameter. Pull-to-refresh does **not** bypass the 6 h timetable/makeup cache | S2 |
+| C | Cache expiration deletes stale entries before `getStale()` can read them | **Confirmed** | `cache_service.dart:72-76`: `if (age > ttl) { await invalidate(key); return null; }` deletes data + ts + ttl. `getStale` (`:81-84`) reads `_d.get(key)` which is now null. `AuthService.fetchProfile` calls `get('profile')` then `getStale('profile')` (`auth_service.dart:361-373`), so the stale-while-revalidate branch can never hit after an expired read | S2 |
+| D | Shared automatic retry for GET and POST | **Confirmed** | Both `ApiClient.get` (`api_client.dart:161-188`) and `.post` (`:190-218`) call the same `_execute`, whose `while(true)` retries the request closure for `maxRetries = 2` (`ApiConfig.maxRetries`, `:49`) on timeouts/connectionError/unknown-with-null-status (`:232-247`). Any POST (rectification `student_service.dart:139`, feedback/quiz/RMS/laundry etc.) is retried — duplicate-mutation risk | S1 |
+| E | Concurrent auth refresh race conditions | **Confirmed** | `auth_service.dart:42-44` (`_reloginInFlight`, `_lastReloginAt`, 15 s cooldown). `onResponse` skips handling when `_reloginInFlight` (`:64`), and `_silentRelogin` returns `false` immediately when in flight (`:119`) or inside cooldown (`:121-125`). Concurrent 401s therefore fail hard instead of awaiting the in-flight refresh; two genuine expiries <15 s apart are refused; `_reloginInFlight` is a plain bool across async gaps. Original request is rejected, not replayed (`:70-78`, `:97-99`) | S1 |
+| F | Logout deletes the installation device identifier | **Confirmed** | `logout()` → `await _storage.deleteAll()` (`auth_service.dart:680-684`) removes `lpu_deviceId` (`:237`). `_deviceIdCache` (`:238`) masks this only until process death; next cold start `getDeviceId()` (`:240-255`) generates a new `flutter-<uuid>`, so UMS sees a new device after logout/relogin | S2 |
+| G | Sensitive response logging | **Partially resolved** | Broad response logging was mostly removed (login logs status/length/key **names** only, `:271,279,295`), but `auth_service.dart:67` still prints the full `response.data` body whenever the session-expiry detector fires. `print` is not stripped in release (87 `avoid_print` diagnostics); profile name is printed at `:439` | S2 |
+| H | Account-specific data stored under global cache keys | **Confirmed** | Auth-owned keys have no user segment: `'profile'` (`:361,368,438`), `'bearer_token'` (`:512,536,559`), `'student_qr'` (`:552,576`). `login()` invalidates only `'profile'` (`:334`) — a second account in the same process can consume the previous account's bearer token / QR. Domain caches are already scoped via `ApiClient.cacheKey` → `u:<userId>:<name>` (`api_client.dart:121-124`). `NotificationService` seen-lists `seen_announcements`/`seen_messages` (`notification_service.dart:11-12`) are also global across accounts | S2 |
+| I | Missing `/attendance` route in dock route tracking | **Confirmed** | `_mainRoutes = {'/', '/dashboard', '/timetable', '/profile', '/login'}` (`main.dart:24`). Dock passes `'/attendance'` (`:349, :492`). `_DockObserver._shouldHide` returns `true` for `/attendance` (`:30-41`) → `modalDepth` increments on entering the Attendance tab and never decrements on `pushReplacement` away, so the dock slides out permanently after visiting Attendance | S2 |
+| J | `pushReplacement`-based root navigation | **Confirmed** | `navigateTo` → `navigatorKey.currentState?.pushReplacement(_createRoute(...))` (`main.dart:373-375`) for every dock switch; back stack holds a single tab root; no persistent shell (`IndexedStack`/`ShellRoute` absent) | S2 |
+| K | Fixed 180 px swipe displacement | **Confirmed** | `main.dart:704` `static const double _maxDrag = 180.0;`; clamp applied at `:738-740`; no width/DPR-relative factor | S3 |
+| L | Velocity-only swipe completion | **Confirmed** | `_onDragEnd` decides purely from `details.primaryVelocity` vs `±300.0` (`main.dart:744-758`); `_drag` distance is never consulted; `onHorizontalDragEnd` has no distance threshold or edge resistance | S3 |
+| M | Artificial 50 ms navigation delay | **Confirmed** | `main.dart:372` `await Future.delayed(const Duration(milliseconds: 50));` before `pushReplacement` | S3 |
+| N | 450 ms fallback snap-back timer | **Confirmed** | `main.dart:763-765` `Future.delayed(const Duration(milliseconds: 450), () { if (mounted) _snapBack(); });` after a navigated swipe — leaves the page translated by the drag offset for 450 ms (route transition is 300 ms) and relies on timer rather than route/gesture state | S3 |
+| O | Repeated timetable grouping during widget builds | **Confirmed** | `TimetableScreen.build` calls `_groupTimetable()` on every rebuild (`timetable_screen.dart:264`); `_groupTimetable` (`:99-145`) allocates the day map, compiles 3 `RegExp`s per row, parses `Description`, and calls `_mergeMakeupClasses` (`:150-172`) with date parsing every time. Dashboard similarly rebuilds today's timetable inside `_buildTimetable()` (`dashboard_screen.dart:555-660`, called from `build` at `:432`) | S2 |
+| P | Nested `shrinkWrap` grids | **Confirmed** | `DashboardScreen` body is `SingleChildScrollView` (`:188`) containing `GridView.builder(shrinkWrap: true)` for Quick Access (`:462`) and Today's Timetable (`:654`), plus the skeleton grid (`:892`). All grids are laid out eagerly during every outer scroll build | S2 |
+| Q | Hardcoded colors outside the design system | **Confirmed** | 582 `Colors.*` references + 51 `Color(0x…)` literals across `lib/screens`, `lib/widgets`, `lib/core`. Examples: `dashboard_screen.dart:172` `const Color(0xFFF2F2F2)`; `timetable_screen.dart:204,213` `Color(0xFF111111)`; `main.dart:458,472-474` literal black/white alphas; `design_tokens.dart:50-51,56,73` deprecated `withOpacity`. Tokens exist but are not the single source in practice | S3 |
+| R | Unblurred inset strokes in lightweight neumorphic painter | **Confirmed** | `neumorphic_surface.dart:309-322`: lite painter draws `canvas.drawRRect(rrect.shift(±1.5), stroke..color=…)` with `PaintingStyle.stroke`, `strokeWidth 1.5`, no `MaskFilter`; only the cast shadow (`:293-297`) and light spill (`:299-303`) are blurred. This is the deliberate performance trade-off of the `lite` default (`:144-152`) | S4 (by design; visual fidelity) |
+| S | Debug signing for release builds | **Confirmed** | `android/app/build.gradle.kts:42-46`: `release { signingConfig = signingConfigs.getByName("debug") }`; `apksigner verify --print-certs build/.../app-release.apk` → `CN=Android Debug`. Not store-ready | S1 (production) |
+| T | Inconsistent application version information | **Confirmed** | `pubspec.yaml:4` `version: 1.0.0+1`; Android build from `flutter.versionName/Code` (`build.gradle.kts:30-31`) → installed APK reports `versionName 1.0.0`, `versionCode 1`; `settings_screen.dart:201` displays `'LPU ReTouch v2.0'`; manifest label is `lpu_touch` (`AndroidManifest.xml:7`); `main.dart:108` title `LPU ReTouch`; package name `lpu_touch`; README's app version wording differs | S3 |
+
+Summary: **18 Confirmed, 2 Partially resolved (B, G), 0 Incorrect assumption, 0 Already resolved, 0
+Requires runtime verification** for the prior list. (All items are source-verifiable; only their
+user-visible impact needs runtime confirmation.)
+
+---
+
+## 2. Static analysis diagnostics (recorded, not fixed)
+
+`flutter analyze` → **0 errors, 25 warnings, 324 info (349 total)**. No diagnostic is introduced by
+Phase 01 (no source edited).
+
+### 2.1 Warnings (25)
+
+| Rule | Count | Locations |
+|---|---|---|
+| `unused_import` | 20 | `main.dart:3,11`; `back_to_basics_screen.dart:11`; `dashboard_screen.dart:4,12`; `fee_undertaking_screen.dart:7`; `login_screen.dart:2,8,14`; `profile_screen.dart:10`; `rms_screen.dart:6`; `sample_papers_screen.dart:5`; `timetable_screen.dart:3,7`; `auth_service.dart:9`; `notification_service.dart:1`; `quick_access_service.dart:1`; `test_dex.dart:3`; `success_checkmark.dart:3`; `test/class_card_preview_test.dart:8` |
+| `unused_field` | 2 | `login_screen.dart:45` `_glowOpacity`; `quick_access_settings_screen.dart:26` `_menuIcons` |
+| `unused_local_variable` | 1 | `app_theme.dart:15` `isLight` |
+| `unreachable_switch_case` | 2 | `menu_router.dart:293,338` (duplicate cases covered by earlier cases) |
+
+No `unused_local_variable` for imports beyond the above. There are **no** compile errors.
+
+### 2.2 Info diagnostics (324) by category
+
+- **Const/immutability performance hints (139)**: `prefer_const_constructors` 127,
+  `prefer_const_literals_to_create_immutables` 8, `prefer_const_declarations` 4.
+- **Logging (87)**: `avoid_print` across `auth_service.dart`, `login_screen.dart`,
+  `timetable_screen.dart`, `message_body.dart`, `biometric_service.dart`, dev probes. Important
+  because `print` output survives in release logcat (see G and new issue N-01).
+- **Deprecated API (75)**: `deprecated_member_use` — `Color.withOpacity` (74) including
+  `design_tokens.dart:50,51,56,73,143,148,157,162,171`; `Switch.activeColor`
+  (`settings_screen.dart:398`).
+- **Unused/imprecise imports (9+20 above)**: `unnecessary_import` 9.
+- **Style (22)**: interpolation 6, underscore locals 3, string interpolation 2, curly braces 2,
+  `prefer_final_fields` 1, etc.
+
+### 2.3 Asynchronous lifecycle / unused dependency checks
+
+- Analyzer reports **0** `use_build_context_synchronously` hits, but manual inspection finds
+  `BuildContext`/navigator use after awaits guarded inconsistently; see new issues N-07/N-08 and
+  `01_ARCHITECTURE_INVENTORY.md` §14 for delayed callbacks. Needs runtime verification after fixes.
+- **Unused dependencies (7 direct)**: `provider`, `go_router`, `shimmer`,
+  `cached_network_image`, `flutter_riverpod`, `device_info_plus`, `cupertino_icons` (see
+  `00_PROJECT_BASELINE.md` §4). `cupertino_icons` is still bundled as a 257 KB font asset.
+- **Unused cache/helper code**: `CacheService.isExpired` has no callers in `lib/`;
+  `NotificationService.clearAll` has no callers; `AttendanceService` constructor parameter
+  `_authService` is unused (`attendance_service.dart:10`); `GlobalLayout.isAppReady` public static.
+
+---
+
+## 3. Newly discovered issues (Phase 01)
+
+| ID | Issue | Evidence | Severity |
+|---|---|---|---|
+| N-01 | `print` logging is active in release builds; session-expiry path prints full response body (overlaps G) and login/profile prints user metadata | `auth_service.dart:67,271,279,437-439`; 87 `avoid_print` diagnostics | S2 |
+| N-02 | `sessionRefreshes` is incremented after silent re-login but **never listened to**; screens keep showing stale/error state after a refresh | `auth_service.dart:47,70,98`; grep shows no consumer in `lib/` | S2 |
+| N-03 | Session-expired HTTP 200 responses reject the original request with synthetic `DioException` instead of replaying it; `ApiClient._execute` then surfaces "Server error" to screens | `auth_service.dart:69-78`; `api_client.dart:232-262` | S2 |
+| N-04 | `validateSession()` returns `false` on network failure, so launching offline with a valid stored session routes straight to `LoginScreen` (no offline/cache-first session restore) | `auth_service.dart:619-656` (return false at `:653`); `main.dart:130-146` | S2 |
+| N-05 | `_cachedList` has no stale-on-error fallback: `get()` miss/failure throws even when `getStale()` would have data; combined with C this removes offline/degraded operation | `student_service.dart:31-48`; `cache_service.dart:65-84` | S2 |
+| N-06 | `NotificationService.refresh()` triggers full `fetchAnnouncements()` + `fetchMyMessages()` on **every** Dashboard creation (each return to Home recreates Dashboard via `pushReplacement`), and `seen_*` lists are never account-scoped; `clearAll()` unused | `dashboard_screen.dart:92, 110-113`; `notification_service.dart:23-58,99-105`; `main.dart:373` | S2 |
+| N-07 | No app lifecycle observer anywhere: no `WidgetsBindingObserver`/`didChangeAppLifecycleState`; timers (`quiz_screen.dart:354`, `back_to_basics_screen.dart:633`) and animations keep running while backgrounded; no foreground resume refresh | grep across `lib/` returns nothing | S3 |
+| N-08 | `CacheService.set` writes data/ts/ttl in three separate Hive operations, no atomicity and no size cap/LRU; a crash between writes leaves orphaned data or metadata; `invalidateAll()` clears all users' caches only on logout/settings | `cache_service.dart:55-59,101-104` | S3 |
+| N-09 | `main()` destroys credentials/cache on every Linux launch (`if (Platform.isLinux) await AuthService().logout()`), making desktop runs always signed out and hiding desktop session bugs | `main.dart:80-83` | S3 (dev) |
+| N-10 | `GlobalLayout._handleForceLogout` navigates to `/login` and shows SnackBar using `context` inside an async-triggered listener; active index is not reset on forced logout path unless notifier chain fires | `main.dart:305-321` | S3 |
+| N-11 | `_DockObserver` depth accounting is fragile: `didPush`/`didPop`/`didRemove` use different predicates and a plain int with `.clamp`, so any route push/pop mismatch (e.g. `pushReplacement` from hidden tab, nested navigators, dialogs) permanently offsets dock visibility | `main.dart:26-61`, `:431-440` | S3 |
+| N-12 | `AuthService.fetchTimetable/fetchMakeups/fetchAnnouncements/fetchMyMessages/...` legacy wrappers swallow errors with `print` + `return null`, so callers cannot distinguish "no data" from "network/auth failure" | `auth_service.dart:444-506` | S3 |
+| N-13 | Unused / dead font and duplicate assets inside the repo: `assets/fonts/SF-Pro/` duplicates `assets/fonts/sf_pro/` (6.6 MB, 3 identical SHA-1s); `assets/fonts/Virgo.ttf` is an empty 0-byte file while `virgo.ttf` is the real 20 KB font. Not registered in `pubspec.yaml`, so not packaged, but inflate checkout size and confuse maintenance | `md5sum`/`ls -l` evidence; `pubspec.yaml:57-77` | S4 |
+| N-14 | No app-level `darkTheme`; scattered brightness checks pick `NeumorphicLighting.appDark` but `theme_module.AppTheme.light` is the only theme, and many hardcoded `Colors.white/black` ignore dark mode | `main.dart:110`; `app_theme.dart`; `design_tokens.dart` | S4 |
+| N-15 | `android:label="lpu_touch"` (launcher label) differs from in-app name "LPU ReTouch" / Android applicationId `com.lputouch.lpu_touch`; no explicit `android:allowBackup`/`dataExtractionRules` checked | `AndroidManifest.xml:7`; `build.gradle.kts:14,22` | S4 |
+| N-16 | `_reloginInFlight` is returned as `false` to callers rather than a shared `Future<bool>`; with the 15 s cooldown a legitimate second refresh is refused, and `login()` fires `fetchProfile()` unawaited during relogin (another request through the interceptor) | `auth_service.dart:118-149,337-338` | S1 (covered by E) |
+| N-17 | `MenuRouter.open` pushes sub-pages with unnamed `MaterialPageRoute`, which the dock observer treats as "hide" (`name == null`); any future route naming change silently toggles dock visibility | `menu_router.dart:362-370`; `main.dart:33-40` | S4 |
+| N-18 | `DashboardScreen` defers `_load()` by a fixed `AppDurations.medium` (300 ms) after first frame in addition to the route transition, adding a structural delay before first useful content | `dashboard_screen.dart:96-100` | S3 |
+| N-19 | `TimetableScreen`/`DashboardScreen`/`ProfileScreen`/`AttendanceScreen` are recreated on each dock switch, so scroll position, selected day, expanded cards, timers and in-flight loads are lost; no shared repository/state | `main.dart:360-375`; `timetable_screen.dart:51-57` (selected day init each creation) | S2 (architecture, Phase 12) |
+
+---
+
+## 4. Regression coverage gaps (details in `04_TEST_BASELINE.md`)
+
+No existing test covers: authentication lifecycle, concurrent session expiry, logout/device id,
+cache expiry/stale read, force refresh, network failure, POST retry safety, account switching,
+timetable screen rendering, empty schedule, dock navigation, state preservation. Only model
+parsers, router maps, message-body rendering, two widget goldens (`TimetableClassCard`, Quick
+Access preview) and one smoke test exist. **Do not add tests in Phase 01**; Phase 02+ should add
+them alongside fixes.
+
+---
+
+## 5. Reference — files most relevant to Phase 02+
+
+- Session/auth: `lib/services/auth_service.dart`, `lib/services/api_client.dart`
+- Cache: `lib/services/cache_service.dart`, `lib/services/student_service.dart`
+- Navigation/shell/swipe: `lib/main.dart`
+- Rendering: `lib/widgets/neumorphic_surface.dart`, `lib/screens/dashboard_screen.dart`,
+  `lib/screens/timetable_screen.dart`
+- Theme: `lib/core/theme/design_tokens.dart`, `app_theme.dart`, `app_text_styles.dart`
+- Build: `android/app/build.gradle.kts`, `android/app/src/main/AndroidManifest.xml`,
+  `pubspec.yaml`
