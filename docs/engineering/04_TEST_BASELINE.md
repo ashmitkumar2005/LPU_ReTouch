@@ -2,18 +2,18 @@
 
 ## Phase 02 update — Demo removal and schedule states (2026-12-21)
 
-Command: `flutter test` (exit 0). Added `test/schedule_states_test.dart` with **22 synthetic
+Command: `flutter test` (exit 0). Added `test/schedule_states_test.dart` with **23 synthetic
 widget tests** exercising production `DashboardScreen` / `TimetableScreen` with an injected fake
 `AuthService`/`NotificationService` seam and mocked `SharedPreferences`. No live API calls, no
 credentials, no real student data, no golden regeneration, no dependency changes.
 
 | Metric | Phase 01 historical baseline | Phase 02 current |
 |---|---|---|
-| Total / passed | 81 / 81 | **103 / 103** |
+| Total / passed | 81 / 81 | **104 / 104** |
 | Failed / skipped | 0 / 0 | **0 / 0** |
 | Test files | 12 | **13** |
 | Unit tests | 67 | 67 |
-| Widget tests (incl. 2 goldens) | 14 | **36** (+22 widget) |
+| Widget tests (incl. 2 goldens) | 14 | **37** (+23 widget) |
 | Analyzer errors / warnings / info | 0 / 25 / 324 | **0 / 25 / 324** (unchanged) |
 | Goldens | `class_card_preview.png`, `quick_access_preview.png` | **unchanged, both pass** |
 
@@ -33,17 +33,24 @@ credentials, no real student data, no golden regeneration, no dependency changes
 | 10 Regular classes + failed makeup load | `10 regular classes survive failed makeup loading` |
 | 11 Failed regular + valid makeups | `11 failed regular schedule keeps valid makeups` |
 | 12 Failed refresh preserves data | `12 dashboard failed refresh preserves existing data`, `12 timetable failed refresh preserves existing data` |
-| 13 Empty-state pull-to-refresh | `13 empty dashboard supports pull-to-refresh`, `13 empty timetable supports pull-to-refresh` |
+| 13 Empty-state pull-to-refresh | `13 empty dashboard supports pull-to-refresh`, `13 empty timetable supports pull-to-refresh`, `13 short non-empty timetable grid supports pull-to-refresh` |
 | 14 Loading without fake classes | `14 dashboard loading shows skeleton only`, `14 timetable loading shows skeleton only` |
 | 15 Legitimate former-demo course codes | `15 legitimate codes matching former demo fixtures render` |
 | 16 Same course code, multiple lectures | `16 multiple real lectures with the same code render` |
 | 17 Placeholder-only successful response | `17 placeholder-only response shows successful empty state` |
 
 Fixtures use synthetic student/rows/makeups (`Test Student`, `SYN-001`, `CSE410`, etc.); the
-existing `class_card_preview_test.dart` fixture is unchanged. Runtime device verification was not
-performed in Phase 02. Remaining gaps: forceRefresh propagation (Phase 03), cache lifecycle (04),
-auth/cache/account isolation (06–07), HTTP retry safety (05), shared repository/grouping
-performance (09/21). The Phase 01 baseline below is preserved as historical record.
+existing `class_card_preview_test.dart` fixture is unchanged. Physical-device verification was
+performed on 2026-12-21 on the connected Xiaomi `23027RAD4I` (Android 15/API 35) with a temporary
+synthetic preview build that rendered the real screens and was removed afterwards. It covered
+loading, empty, fetch-failure/retry, classes, make-up/partial, failed-refresh preservation,
+empty-state pull-to-refresh, placeholder and weekend classes, with no Flutter errors/overflows
+in logcat. Device testing caught that the short non-empty Timetable grid could not
+pull-to-refresh; `AlwaysScrollableScrollPhysics` was added and the new gesture test above locks
+it in; the fixed build was re-verified on device. Remaining gaps: forceRefresh propagation
+(Phase 03), cache lifecycle (04), auth/cache/account isolation (06–07), HTTP retry safety (05),
+shared repository/grouping performance (09/21). The Phase 01 baseline below is preserved as
+historical record.
 
 ---
 

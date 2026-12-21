@@ -398,7 +398,9 @@ class _TimetableScreenState extends State<TimetableScreen> {
                   ? _emptyStateBody(selectedDay, isDark)
                   : GridView.builder(
                       padding: const EdgeInsets.all(AppSpacing.screenH),
-                      physics: const BouncingScrollPhysics(),
+                      physics: const AlwaysScrollableScrollPhysics(
+                        parent: BouncingScrollPhysics(),
+                      ),
                       gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
                         crossAxisCount: 2,
                         mainAxisSpacing: AppSpacing.xl,

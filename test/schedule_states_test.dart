@@ -455,6 +455,26 @@ void main() {
       expect(find.text('CSE415'), findsOneWidget);
       expect(auth.timetableCalls, greaterThanOrEqualTo(2));
     });
+
+    testWidgets('13 short non-empty timetable grid supports pull-to-refresh',
+        (tester) async {
+      final auth = _FakeAuthService()
+        ..timetable = [_row(day: _todayName(), code: 'CSE414')]
+        ..makeups = [];
+      await _pumpTimetable(tester, auth);
+      expect(find.text('CSE414'), findsOneWidget);
+      expect(find.byType(GridView), findsOneWidget);
+
+      auth
+        ..timetable = [_row(day: _todayName(), code: 'CSE416')]
+        ..timetableFails = false;
+      await tester.drag(find.byType(GridView), const Offset(0, 350));
+      await tester.pumpAndSettle();
+
+      expect(find.text('CSE416'), findsOneWidget);
+      expect(find.text('CSE414'), findsNothing);
+      expect(auth.timetableCalls, greaterThanOrEqualTo(2));
+    });
   });
 
   group('loading state', () {

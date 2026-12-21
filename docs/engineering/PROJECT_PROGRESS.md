@@ -1,6 +1,6 @@
 # PROJECT PROGRESS — LPU ReTouch architectural stabilization (24 phases)
 
-Last updated: **Phase 02 complete (2026-12-21)**.
+Last updated: **Phase 02 complete, including physical-device verification (2026-12-21)**.
 Phase 01 baseline commit: `b79d7ccc8a175350f072e451f02569f6c0c88d88` (branch `main`, tracked tree clean at that point).
 Authoritative reference for all future phases: this `docs/engineering/` directory.
 
@@ -136,9 +136,11 @@ lifecycle, HTTP retry, design-token or golden changes.
 - `lib/screens/timetable_screen.dart`: removed `kShowDemoClasses`, `_demoClasses`, demo counts,
   demo keys/branches and obsolete comments. Distinguishes successful empty (`[]`), failure
   (`null`), refresh failure with existing data, makeup-failure partial data and
-  regular-failure-with-makeup data. Empty/unavailable states are scrollable so pull-to-refresh
-  works; unavailable state uses `ErrorRetryWidget` with title "Timetable unavailable". Added
-  optional `AuthService` test injection.
+  regular-failure-with-makeup data. Empty/unavailable states and non-empty grids are
+  scrollable so pull-to-refresh works; short non-empty grids use
+  `AlwaysScrollableScrollPhysics` after physical-device verification caught that pull-to-refresh
+  did not fire when cards fit on screen. Unavailable state uses `ErrorRetryWidget` with title
+  "Timetable unavailable". Added optional `AuthService` test injection.
 - `lib/widgets/schedule_notice.dart` (new): unobtrusive inline partial/refresh failure notice
   using existing design tokens.
 - `lib/widgets/error_retry_widget.dart`: optional `title` (default unchanged
@@ -146,7 +148,8 @@ lifecycle, HTTP retry, design-token or golden changes.
 - `lib/services/student_service.dart`: minimal timetable/makeup guards so `null`/non-collection
   payloads and error-only rows throw instead of silently becoming successful empty lists;
   legitimate empty `[]` and placeholder-only rows remain successful empties.
-- `test/schedule_states_test.dart` (new): 22 synthetic widget tests covering scenarios 01–17.
+- `test/schedule_states_test.dart` (new): 23 synthetic widget tests covering scenarios 01–17,
+  including a gesture test for pull-to-refresh on a short non-empty timetable grid.
 
 **State behaviour after Phase 02:**
 - Loading: skeleton only, no synthetic classes, no premature empty flash.
@@ -162,7 +165,7 @@ lifecycle, HTTP retry, design-token or golden changes.
   `ScheduleNotice` (no clearing, no demo substitution).
 
 **Results:**
-- `flutter test`: **103 passed / 0 failed / 0 skipped** (was 81 passed; +22 new widget tests,
+- `flutter test`: **104 passed / 0 failed / 0 skipped** (was 81 passed; +23 new widget tests,
   13 test files). Existing golden tests passed unchanged (`class_card_preview.png`,
   `quick_access_preview.png` not regenerated).
 - `flutter analyze`: **0 errors, 25 warnings, 324 info (349)** — identical to Phase 01 baseline;
@@ -170,8 +173,19 @@ lifecycle, HTTP retry, design-token or golden changes.
 - Demo search under `lib/`: `kShowDemoClasses`, `kShowDemoClassCards`, `_demoClasses` and
   `_statusFrom` absent. Historical audit references in `docs/engineering/` and `README.md`
   preserved.
-- Runtime device verification: **not performed** in this phase (no device interaction; widget
-  tests cover the affected screens with synthetic fixtures).
+- Physical device verification: **performed** on connected Xiaomi `23027RAD4I` (Android 15,
+  API 35, 1080×2400, 421 dpi). A temporary synthetic-data preview build (separate application
+  id, actual Dashboard/Timetable screens, injected fake `AuthService`/`NotificationService`, no
+  network or real data) was installed, driven via adb, and uninstalled; original installed app
+  data/session was not modified. Verified skeleton loading; empty Dashboard/Timetable;
+  fetch-failure copy/retry/pull-to-refresh; real classes including duplicate `CSE202` and
+  former-demo course codes; makeup-only; failed makeup load with preserved classes; failed
+  regular load with preserved makeups; failed refresh preserving existing classes on both
+  screens; empty state pull-to-refresh updating to a real class; placeholder-only successful
+  empty; and real Saturday/Sunday classes via day selector. No Flutter errors or overflows in
+  logcat. Device verification caught that a short non-empty Timetable grid could not
+  pull-to-refresh; fixed and re-verified on device (synthetic screenshots kept outside the
+  repository).
 
 **Files changed (tracked):** `lib/screens/dashboard_screen.dart`,
 `lib/screens/timetable_screen.dart`, `lib/services/student_service.dart`,
@@ -192,7 +206,8 @@ lifecycle, HTTP retry, design-token or golden changes.
 **Rollback:** revert the Phase 02 changes to the four tracked files above and delete the three
 new files (`AGENTS.md`, `lib/widgets/schedule_notice.dart`, `test/schedule_states_test.dart`);
 the application returns to `ac28573` / source baseline `b79d7cc` behaviour with demo flags on.
-No commit or push was performed.
+Phase 02 is committed/pushed as `0388356`; the physical-verification follow-up changes are
+tracked on top and must be reverted separately if rolling back.
 
 ---
 
@@ -473,11 +488,11 @@ No commit or push was performed.
 ## Handoff protocol for next agent
 
 1. Read `docs/engineering/00_PROJECT_BASELINE.md`, `02_ISSUE_REGISTER.md`, and this file.
-2. Verify git state: `git status --porcelain`. At Phase 02 completion HEAD is `ac28573…` (docs
-   commit on top of source baseline `b79d7cc…`) with the uncommitted Phase 02 changes listed
-   above. Do not commit/push unless asked; do not reset/clean.
+2. Verify git state: `git status --porcelain`. Phase 02 is on `main` (`0388356`, plus the
+   physical-verification follow-up on top; source baseline `b79d7cc`). Preserve unrelated
+   untracked files; do not reset/clean.
 3. Re-run `flutter analyze` and `flutter test` before changes and record counts (current
-   baseline: 0 errors / 25 warnings / 324 info; 103 pass).
+   baseline: 0 errors / 25 warnings / 324 info; 104 pass).
 4. Execute only the next explicitly approved phase; keep changes minimal; add tests in the same
    phase for the matrix in `04_TEST_BASELINE.md`; update `PROJECT_PROGRESS.md` and relevant docs.
 5. If device measurements are needed, ensure the Xiaomi 23027RAD4I is unlocked and awake; use a

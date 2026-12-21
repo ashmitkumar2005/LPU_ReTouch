@@ -16,9 +16,14 @@ with preserved data. Related issues found and fixed in Phase 02: timetable empty
 vertically scrollable for pull-to-refresh; `ErrorRetryWidget`'s 160 px button row could overflow
 with wide font metrics; `StudentService` silently converted null/non-collection or error-only
 timetable/makeup payloads into successful empty lists (now guarded; `[]` and placeholder-only
-responses remain successful empties). Remaining limitations: wrappers still log/return `null` on
-failure (N-12/G), `forceRefresh` propagation is Phase 03 (B), cached legacy payloads rely on
-parser tolerance until TTL expiry, and no runtime device test was performed in Phase 02.
+responses remain successful empties). Physical-device verification on 2026-12-21 (Xiaomi
+`23027RAD4I`, Android 15/API 35) additionally caught that a short non-empty Timetable grid could
+not overscroll, so pull-to-refresh never fired when cards fit on screen; fixed with
+`AlwaysScrollableScrollPhysics` and locked in by a widget drag test, then re-verified on device.
+The temporary preview build used synthetic data and a separate application id, and was removed
+after verification. Remaining limitations: wrappers still log/return `null` on failure (N-12/G),
+`forceRefresh` propagation is Phase 03 (B), and cached legacy payloads rely on parser tolerance
+until TTL expiry.
 
 ## 1. Verification of the 20 audit findings (A–T)
 
