@@ -43,8 +43,9 @@ class StudentService {
       }
     }
     final fresh = await fetchRaw();
+    final parsed = parse(fresh);
     await _cache.set(key, fresh, ttl: ttl);
-    return parse(fresh);
+    return parsed;
   }
 
   // ── Attendance ────────────────────────────────────────────────────────────
@@ -153,6 +154,37 @@ class StudentService {
 
   // ── Timetable & make-up adjustments ───────────────────────────────────────
 
+  /// Validates that a collection endpoint returned rows (or a legitimate
+  /// empty list/wrapper). Rejects non-collection and malformed payloads before
+  /// they can be parsed as a successful empty result or overwrite good cache.
+  List<Map<String, dynamic>> _validatedRows(dynamic data, String label) {
+    if (data is List) {
+      if (data.isEmpty) return const [];
+      final rows = asMapList(data);
+      if (rows.isEmpty) {
+        throw ApiException('Malformed $label response');
+      }
+      return rows;
+    }
+    if (data is Map) {
+      if (data.isEmpty) {
+        throw ApiException('Malformed $label response');
+      }
+      for (final value in data.values) {
+        if (value is List) {
+          if (value.isEmpty) return const [];
+          final rows = asMapList(value);
+          if (rows.isEmpty) {
+            throw ApiException('Malformed $label response');
+          }
+          return rows;
+        }
+      }
+      return [asMap(data)!];
+    }
+    throw ApiException('Unexpected $label response');
+  }
+
   /// `GET /StudentTimeTableForService/{userId}/{token}/{deviceId}`
   /// Returns raw rows including the placeholder row; use [TimetableEntry.tryFromJson]
   /// or the shared parser to filter it out.
@@ -165,10 +197,7 @@ class StudentService {
       () async {
         final data = await _api.get('/StudentTimeTableForService',
             order: ParamOrder.userIdTokenDeviceId);
-        if (data == null || (data is! List && data is! Map)) {
-          throw const ApiException('Unexpected timetable response');
-        }
-        final rows = asMapList(data);
+        final rows = _validatedRows(data, 'timetable');
         if (rows.isNotEmpty && rows.every(isErrorRow)) {
           throw const ApiException('Timetable request failed');
         }
@@ -189,10 +218,7 @@ class StudentService {
       () async {
         final data = await _api.get('/GetMakeupandAdjustmentforStudents',
             order: ParamOrder.tokenDeviceIdUserId);
-        if (data == null || (data is! List && data is! Map)) {
-          throw const ApiException('Unexpected make-up response');
-        }
-        final rows = asMapList(data);
+        final rows = _validatedRows(data, 'make-up');
         if (rows.isNotEmpty && rows.every(isErrorRow)) {
           throw const ApiException('Make-up request failed');
         }

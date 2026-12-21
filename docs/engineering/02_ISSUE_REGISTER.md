@@ -6,6 +6,46 @@ Severity: **S1** critical data/session risk · **S2** high user-visible defect �
 
 ---
 
+## Phase 03 update — Manual refresh repair (2026-12-21, implementation/automated/physical verification complete)
+
+Finding **B is resolved**. `AuthService.fetchTimetable` and `AuthService.fetchMakeupAdjustments`
+now accept `bool forceRefresh = false` and forward it to `StudentService.fetchTimetableRows` /
+`fetchMakeups`. Both Dashboard and Timetable pass `forceRefresh` for manual refresh and explicit
+Try Again actions, while initial loads remain cache-first. `StudentService._cachedList` validates
+and parses fresh responses before writing cache, and `_validatedRows` rejects non-collection,
+empty-map and malformed non-map-row payloads (and error-only rows still throw) so malformed
+responses cannot overwrite valid cache or become successful empty lists.
+
+The blocking `TimetableScreen` refresh preflight `validateSession()` was removed: every API call
+already goes through `AuthService._dio`'s session-expiry/401 interceptor, so the extra
+`_probeDio` network probe was redundant (startup `validateSession()` in `main.dart` remains).
+`CacheService.init` gained an optional `path` seam for isolated temporary Hive storage in tests.
+Overlapping refresh requests are coalesced per screen via `_refreshInFlight`, and a request
+generation guard stops delayed older responses overwriting newer successful data (including a
+delayed initial load after a forced refresh). Phase 02 follow-ups fixed makeup-only schedule
+preservation using date-aware visible content, contextual empty states (regular empty + makeup
+unavailable no longer claims a clear day), and forced-fresh explicit retry behavior.
+
+Verification (`test/production_schedule_cache_test.dart`) exercises the real
+AuthService/StudentService/ApiClient/Hive cache path with a fake Dio adapter and isolated
+temporary storage: unexpired cache is served with 0 requests; forced refresh makes 1 request and
+replaces data/cache; failed HTTP 500 makes 1 attempt and preserves valid cache; transient
+connection errors follow the existing 3-attempt retry policy and preserve cache; malformed
+responses preserve cache; successful `[]` replaces cached classes; unrelated cache keys remain.
+Remaining cache lifecycle issues (C, N-05, N-08, stale-on-error fallback) are intentionally left
+for Phase 04; cross-screen global cache ordering/dedup remains Phase 08/09. Full test results:
+132 passed / 0 failed / 0 skipped, 15 files; analyzer unchanged at 0 errors / 25 warnings /
+324 info. Physical-device verification of Phase 03 scenarios is **complete** (2026-12-21): an
+isolated synthetic preview build (`com.lputouch.lpu_touch_preview`, real screens/services/cache
+with fake transport) ran all 22 scripted checks on the Xiaomi `23027RAD4I` (Android 15/API 35),
+covering refresh cache bypass/update, failed-refresh preservation and notice clearing, explicit
+retry freshness, slow refresh and duplicate-swipe coalescing, makeup-only preservation,
+contextual empty states, empty-state drag refresh, weekday preservation and short-grid
+pull-to-refresh; all passed with no Flutter exceptions in logcat. The preview was removed
+afterwards and the real package `com.lputouch.lpu_touch` remained untouched.
+
+---
+
 ## Phase 02 update — Demo removal and schedule states (2026-12-21)
 
 Finding **A is resolved**. Phase 01 evidence in §1 is historical; current source no longer contains
@@ -30,7 +70,7 @@ until TTL expiry.
 | ID | Finding | Classification | Evidence (current source) | Severity |
 |---|---|---|---|---|
 | A | Production demo timetable flags | **Resolved (Phase 02)** | Phase 01 historical evidence: `timetable_screen.dart:41` `kShowDemoClasses = true` used at `:298`; `dashboard_screen.dart:502` `kShowDemoClassCards = true` used at `:626`. Phase 02 removed both flags, `_demoClasses` lists, demo counts/keys/branches and demo injection; grep under `lib/` finds no demo symbols. | S2 (resolved) |
-| B | `forceRefresh` propagation through Dashboard, TimetableScreen, AuthService, StudentService | **Partially resolved** | `StudentService.fetchTimetableRows/fetchMakeups/fetchAnnouncements/fetchMessages` accept `forceRefresh` (`student_service.dart:159-208,230-244`); `DashboardScreen._load` passes it only to `fetchProfile` (`dashboard_screen.dart:148`) and calls `fetchTimetable()`/`fetchMakeupAdjustments()` without it (`:120-123`); `TimetableScreen._load` only calls `validateSession()` then plain fetches (`timetable_screen.dart:59-79`); `AuthService.fetchTimetable()` (`auth_service.dart:444-451`) and `fetchMakeupAdjustments()` (`:459-467`) expose **no** `forceRefresh` parameter. Pull-to-refresh does **not** bypass the 6 h timetable/makeup cache | S2 |
+| B | `forceRefresh` propagation through Dashboard, TimetableScreen, AuthService, StudentService | **Resolved (Phase 03)** | Phase 01/02 historical evidence: `StudentService.fetchTimetableRows/fetchMakeups` accepted `forceRefresh`, but `AuthService.fetchTimetable`/`fetchMakeupAdjustments` exposed no parameter and screens called them plainly. Phase 03 added `forceRefresh` to both AuthService wrappers and forwards it from Dashboard/Timetable manual refreshes and explicit retries; production-path tests verify cache bypass, cache update, failure preservation and empty replacement with a fake transport. | S2 (resolved) |
 | C | Cache expiration deletes stale entries before `getStale()` can read them | **Confirmed** | `cache_service.dart:72-76`: `if (age > ttl) { await invalidate(key); return null; }` deletes data + ts + ttl. `getStale` (`:81-84`) reads `_d.get(key)` which is now null. `AuthService.fetchProfile` calls `get('profile')` then `getStale('profile')` (`auth_service.dart:361-373`), so the stale-while-revalidate branch can never hit after an expired read | S2 |
 | D | Shared automatic retry for GET and POST | **Confirmed** | Both `ApiClient.get` (`api_client.dart:161-188`) and `.post` (`:190-218`) call the same `_execute`, whose `while(true)` retries the request closure for `maxRetries = 2` (`ApiConfig.maxRetries`, `:49`) on timeouts/connectionError/unknown-with-null-status (`:232-247`). Any POST (rectification `student_service.dart:139`, feedback/quiz/RMS/laundry etc.) is retried — duplicate-mutation risk | S1 |
 | E | Concurrent auth refresh race conditions | **Confirmed** | `auth_service.dart:42-44` (`_reloginInFlight`, `_lastReloginAt`, 15 s cooldown). `onResponse` skips handling when `_reloginInFlight` (`:64`), and `_silentRelogin` returns `false` immediately when in flight (`:119`) or inside cooldown (`:121-125`). Concurrent 401s therefore fail hard instead of awaiting the in-flight refresh; two genuine expiries <15 s apart are refused; `_reloginInFlight` is a plain bool across async gaps. Original request is rejected, not replayed (`:70-78`, `:97-99`) | S1 |

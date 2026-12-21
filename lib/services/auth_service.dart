@@ -441,9 +441,10 @@ class AuthService {
 
   // ── Fetch Timetable ───────────────────────────────────────────────────────
 
-  Future<List<dynamic>?> fetchTimetable() async {
+  Future<List<dynamic>?> fetchTimetable({bool forceRefresh = false}) async {
     try {
-      return await StudentService().fetchTimetableRows();
+      return await StudentService()
+          .fetchTimetableRows(forceRefresh: forceRefresh);
     } catch (e) {
       print('[TIMETABLE] Fetch failed: $e');
       return null;
@@ -456,9 +457,12 @@ class AuthService {
   /// most student endpoints (userId/token/deviceId). See
   /// docs/OFFICIAL_API_INVENTORY.md, "Path parameter order" and
   /// "Makeup / adjustment endpoints — resolved".
-  Future<List<dynamic>?> fetchMakeupAdjustments() async {
+  Future<List<dynamic>?> fetchMakeupAdjustments({
+    bool forceRefresh = false,
+  }) async {
     try {
-      final list = await StudentService().fetchMakeups();
+      final list =
+          await StudentService().fetchMakeups(forceRefresh: forceRefresh);
       return list.map((m) => m.raw).toList();
     } catch (e) {
       print('[MAKEUP] Fetch failed: $e');

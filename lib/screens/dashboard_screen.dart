@@ -95,6 +95,26 @@ class _DashboardScreenState extends State<DashboardScreen> {
   bool _makeupUnavailable = false;
   bool _refreshFailed = false;
   String? _error;
+  int _requestGeneration = 0;
+  Future<void>? _refreshInFlight;
+
+  bool _hasVisibleTodayMakeups() {
+    final now = DateTime.now();
+    for (final item in _makeups) {
+      if (item is! Map) continue;
+      final date = parseMakeupDate(
+          item['MakeupAdjustmentDate']?.toString().trim() ?? '');
+      if (date != null &&
+          isSameDay(date, now) &&
+          makeupEntryForDay(item) != null) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  bool get _hasVisibleSchedule =>
+      _timetable != null || _hasVisibleTodayMakeups();
 
   @override
   void initState() {
@@ -113,21 +133,36 @@ class _DashboardScreenState extends State<DashboardScreen> {
     });
   }
 
-  Future<void> _load({bool forceRefresh = false}) async {
-    final hadScheduleData = _timetable != null;
+  Future<void> _load({bool forceRefresh = false}) {
+    if (forceRefresh) {
+      final active = _refreshInFlight;
+      if (active != null) return active;
+      late final Future<void> future;
+      future = _performLoad(forceRefresh: true).whenComplete(() {
+        if (identical(_refreshInFlight, future)) _refreshInFlight = null;
+      });
+      _refreshInFlight = future;
+      return future;
+    }
+    return _performLoad(forceRefresh: false);
+  }
+
+  Future<void> _performLoad({required bool forceRefresh}) async {
+    final generation = ++_requestGeneration;
+    final hadScheduleData = _hasVisibleSchedule;
+    if (mounted) {
+      setState(() {
+        _error = null;
+        _refreshFailed = false;
+      });
+    }
     try {
-      if (mounted) {
-        setState(() {
-          if (!hadScheduleData) _loading = true;
-          _error = null;
-          _refreshFailed = false;
-        });
-      }
       // All four sources are independent — fetch concurrently instead of
       // serially (was 4 sequential round trips before first paint).
       Future<List<dynamic>?> safeMakeups() async {
         try {
-          return await _authService.fetchMakeupAdjustments();
+          return await _authService.fetchMakeupAdjustments(
+              forceRefresh: forceRefresh);
         } catch (e) {
           print('[DASHBOARD] Makeup fetch failed: $e');
           return null;
@@ -137,54 +172,62 @@ class _DashboardScreenState extends State<DashboardScreen> {
       final results = await Future.wait<dynamic>([
         _authService.getUser(),
         _authService.getMenus(),
-        _authService.fetchTimetable(),
+        _authService.fetchTimetable(forceRefresh: forceRefresh),
         safeMakeups(),
       ]);
+      if (!mounted || generation != _requestGeneration) return;
       final user = results[0] as Map<String, dynamic>?;
       final menus = (results[1] as List<dynamic>?) ?? const <dynamic>[];
       final timetable = results[2] as List<dynamic>?;
       final makeups = results[3] as List<dynamic>?;
-      if (mounted) {
-        setState(() {
-          _user = user;
-          // UMS MenuList + app built-in entries (Phase B–E screens), deduped.
-          _menus = MenuRouter.catalog(menus);
-          if (timetable != null) {
-            _timetable = timetable;
-          } else if (_timetable != null) {
-            // Preserve the last valid schedule when a refresh fails.
-            _refreshFailed = true;
-          }
-          if (makeups != null) {
-            _makeups = makeups;
-            _makeupUnavailable = false;
-          } else {
-            _makeupUnavailable = true;
-          }
-          _loading = false;
-        });
-      }
+      setState(() {
+        _user = user;
+        // UMS MenuList + app built-in entries (Phase B–E screens), deduped.
+        _menus = MenuRouter.catalog(menus);
+        if (timetable != null) {
+          _timetable = timetable;
+        } else if (hadScheduleData) {
+          // Preserve the last valid schedule when a refresh fails.
+          _refreshFailed = true;
+        }
+        if (makeups != null) {
+          _makeups = makeups;
+          _makeupUnavailable = false;
+        } else {
+          _makeupUnavailable = true;
+        }
+        _loading = false;
+      });
     } catch (e) {
-      if (mounted) {
-        setState(() {
-          if (_timetable != null) {
-            _refreshFailed = true;
-          } else {
-            _error = e.toString();
-          }
-          _loading = false;
-        });
-      }
+      if (!mounted || generation != _requestGeneration) return;
+      setState(() {
+        if (hadScheduleData) {
+          _refreshFailed = true;
+        } else {
+          _error = e.toString();
+        }
+        _loading = false;
+      });
     }
     // Background profile refresh
+    final profileGeneration = generation;
     _authService.fetchProfile(forceRefresh: forceRefresh).then((_) async {
       final refreshed = await _authService.getUser();
-      if (mounted) setState(() => _user = refreshed);
+      if (mounted && profileGeneration == _requestGeneration) {
+        setState(() => _user = refreshed);
+      }
     }).catchError((_) {});
   }
 
   Future<void> _onRefresh() async {
     HapticFeedback.mediumImpact();
+    await _load(forceRefresh: true);
+  }
+
+  Future<void> _retry() async {
+    if (mounted && !_loading) {
+      setState(() => _loading = true);
+    }
     await _load(forceRefresh: true);
   }
 
@@ -207,7 +250,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
           : _error != null
               ? ErrorRetryWidget(
                   message: ErrorRetryWidget.friendlyMessage(_error!),
-                  onRetry: _load,
+                  onRetry: _retry,
                 )
               : RefreshIndicator(
               color: AppColors.primaryBlue,
@@ -593,6 +636,12 @@ class _DashboardScreenState extends State<DashboardScreen> {
       emptyIcon = Icons.cloud_off_rounded;
       emptyTitle = 'Timetable unavailable';
       emptySubtitle = 'Pull down to refresh and try again.';
+    } else if (_makeupUnavailable) {
+      // Regular timetable succeeded with no classes for today, but make-up
+      // data failed: do not claim the whole day is clear.
+      emptyIcon = Icons.event_available_rounded;
+      emptyTitle = 'No regular classes found';
+      emptySubtitle = 'Makeup schedule is unavailable.';
     } else {
       emptyIcon = Icons.event_available_rounded;
       emptyTitle = 'No classes today';
@@ -622,14 +671,19 @@ class _DashboardScreenState extends State<DashboardScreen> {
             ),
             const SizedBox(height: AppSpacing.sm),
           ],
-          if (timetableUnavailable && todaysTimetable.isNotEmpty) ...[
+          if (!_refreshFailed &&
+              timetableUnavailable &&
+              todaysTimetable.isNotEmpty) ...[
             const ScheduleNotice(
               message: ScheduleNotice.timetableUnavailableMessage,
               icon: Icons.event_busy_rounded,
             ),
             const SizedBox(height: AppSpacing.sm),
           ],
-          if (_makeupUnavailable && !timetableUnavailable) ...[
+          if (!_refreshFailed &&
+              _makeupUnavailable &&
+              !timetableUnavailable &&
+              todaysTimetable.isNotEmpty) ...[
             const ScheduleNotice(
               message: ScheduleNotice.makeupUnavailableMessage,
             ),

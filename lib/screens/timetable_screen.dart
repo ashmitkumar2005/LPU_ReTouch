@@ -20,10 +20,10 @@ class TimetableScreen extends StatefulWidget {
   const TimetableScreen({super.key, this.authService});
 
   @override
-  State<TimetableScreen> createState() => _TimetableScreenState();
+  State<TimetableScreen> createState() => TimetableScreenState();
 }
 
-class _TimetableScreenState extends State<TimetableScreen> {
+class TimetableScreenState extends State<TimetableScreen> {
   late final AuthService _authService;
   List<dynamic>? _timetable;
   List<dynamic> _makeups = [];
@@ -33,6 +33,8 @@ class _TimetableScreenState extends State<TimetableScreen> {
   bool _refreshFailed = false;
   int _selectedDayIndex = 0;
   String? _error;
+  int _requestGeneration = 0;
+  Future<void>? _refreshInFlight;
 
   final List<String> _weekDays = [
     "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"
@@ -52,24 +54,65 @@ class _TimetableScreenState extends State<TimetableScreen> {
     _load();
   }
 
-  Future<void> _load({bool forceRefresh = false}) async {
-    final hadScheduleData = _timetable != null;
+  bool _hasVisibleSelectedDayMakeups() {
+    if (_makeups.isEmpty) return false;
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final monday = today.subtract(Duration(days: today.weekday - 1));
+    final selectedDay = _weekDays[_selectedDayIndex];
+    for (final item in _makeups) {
+      if (item is! Map) continue;
+      final date = parseMakeupDate(
+          item['MakeupAdjustmentDate']?.toString().trim() ?? '');
+      if (date == null) continue;
+      final offset = date.difference(monday).inDays;
+      if (offset < 0 || offset > 6) continue;
+      if (_weekDays[offset] == selectedDay &&
+          makeupEntryForDay(item, weekday: selectedDay) != null) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  bool get _hasVisibleSchedule =>
+      _timetable != null || _hasVisibleSelectedDayMakeups();
+
+  /// Exposed for integration tests that need to start a refresh while the
+  /// initial load is still in flight.
+  @visibleForTesting
+  Future<void> reload({bool forceRefresh = false}) =>
+      _load(forceRefresh: forceRefresh);
+
+  Future<void> _load({bool forceRefresh = false}) {
+    if (forceRefresh) {
+      final active = _refreshInFlight;
+      if (active != null) return active;
+      late final Future<void> future;
+      future = _performLoad(forceRefresh: true).whenComplete(() {
+        if (identical(_refreshInFlight, future)) _refreshInFlight = null;
+      });
+      _refreshInFlight = future;
+      return future;
+    }
+    return _performLoad(forceRefresh: false);
+  }
+
+  Future<void> _performLoad({required bool forceRefresh}) async {
+    final generation = ++_requestGeneration;
+    final hadScheduleData = _hasVisibleSchedule;
+    if (mounted) {
+      setState(() {
+        _error = null;
+        _refreshFailed = false;
+      });
+    }
     try {
-      if (mounted) {
-        setState(() {
-          if (!hadScheduleData) _loading = true;
-          _error = null;
-          _refreshFailed = false;
-        });
-      }
-      // If we are forcing refresh, we should also validate the session
-      if (forceRefresh) {
-        await _authService.validateSession();
-      }
       // Timetable + makeup fetches are independent — run concurrently.
       Future<List<dynamic>?> safeMakeups() async {
         try {
-          return await _authService.fetchMakeupAdjustments();
+          return await _authService.fetchMakeupAdjustments(
+              forceRefresh: forceRefresh);
         } catch (e) {
           print('[TIMETABLE_SCREEN] Makeup fetch failed: $e');
           return null;
@@ -77,12 +120,12 @@ class _TimetableScreenState extends State<TimetableScreen> {
       }
 
       final ttResults = await Future.wait<dynamic>([
-        _authService.fetchTimetable(),
+        _authService.fetchTimetable(forceRefresh: forceRefresh),
         safeMakeups(),
       ]);
+      if (!mounted || generation != _requestGeneration) return;
       final timetable = ttResults[0] as List<dynamic>?;
       final makeups = ttResults[1] as List<dynamic>?;
-      if (!mounted) return;
       setState(() {
         if (timetable != null) {
           _timetable = timetable;
@@ -90,6 +133,10 @@ class _TimetableScreenState extends State<TimetableScreen> {
         } else if (_timetable != null) {
           // Preserve the last valid schedule when a refresh fails.
           _refreshFailed = true;
+        } else if (hadScheduleData) {
+          // Preserve visible makeup-only schedule on refresh failure.
+          _refreshFailed = true;
+          _timetableUnavailable = true;
         } else {
           _timetableUnavailable = true;
         }
@@ -102,16 +149,15 @@ class _TimetableScreenState extends State<TimetableScreen> {
         _loading = false;
       });
     } catch (e) {
-      if (mounted) {
-        setState(() {
-          if (_timetable != null) {
-            _refreshFailed = true;
-          } else {
-            _error = e.toString();
-          }
-          _loading = false;
-        });
-      }
+      if (!mounted || generation != _requestGeneration) return;
+      setState(() {
+        if (hadScheduleData || _timetable != null) {
+          _refreshFailed = true;
+        } else {
+          _error = e.toString();
+        }
+        _loading = false;
+      });
     }
   }
 
@@ -192,6 +238,13 @@ class _TimetableScreenState extends State<TimetableScreen> {
 
   Future<void> _onRefresh() async {
     HapticFeedback.mediumImpact();
+    await _load(forceRefresh: true);
+  }
+
+  Future<void> _retryRefresh() async {
+    if (mounted && !_loading) {
+      setState(() => _loading = true);
+    }
     await _load(forceRefresh: true);
   }
 
@@ -278,7 +331,11 @@ class _TimetableScreenState extends State<TimetableScreen> {
     );
   }
 
-  Widget _emptyStateBody(String selectedDay, bool isDark) {
+  Widget _emptyStateBody(
+    String selectedDay,
+    bool isDark, {
+    bool makeupUnavailable = false,
+  }) {
     return SingleChildScrollView(
       physics: const AlwaysScrollableScrollPhysics(
         parent: BouncingScrollPhysics(),
@@ -314,11 +371,22 @@ class _TimetableScreenState extends State<TimetableScreen> {
               ),
               const SizedBox(height: 16),
               Text(
-                'No classes scheduled for $selectedDay',
+                makeupUnavailable
+                    ? 'No regular classes scheduled for $selectedDay'
+                    : 'No classes scheduled for $selectedDay',
                 style: AppTextStyles.body
                     .copyWith(color: AppColors.textTertiary),
                 textAlign: TextAlign.center,
               ),
+              if (makeupUnavailable) ...[
+                const SizedBox(height: 8),
+                Text(
+                  'Makeup schedule is unavailable.',
+                  style: AppTextStyles.caption
+                      .copyWith(color: AppColors.textTertiary),
+                  textAlign: TextAlign.center,
+                ),
+              ],
             ],
           ),
         ),
@@ -337,7 +405,7 @@ class _TimetableScreenState extends State<TimetableScreen> {
           title: 'Timetable unavailable',
           message: 'Pull down to refresh and try again.',
           icon: Icons.cloud_off_rounded,
-          onRetry: _load,
+          onRetry: _retryRefresh,
         ),
       ],
     );
@@ -365,7 +433,7 @@ class _TimetableScreenState extends State<TimetableScreen> {
                 icon: Icons.sync_problem_rounded,
               ),
             ),
-          if (_timetableUnavailable)
+          if (!_refreshFailed && _timetableUnavailable)
             const Padding(
               padding: EdgeInsets.fromLTRB(
                 AppSpacing.screenH,
@@ -378,7 +446,10 @@ class _TimetableScreenState extends State<TimetableScreen> {
                 icon: Icons.event_busy_rounded,
               ),
             ),
-          if (_makeupUnavailable)
+          if (!_refreshFailed &&
+              _makeupUnavailable &&
+              !_timetableUnavailable &&
+              classes.isNotEmpty)
             const Padding(
               padding: EdgeInsets.fromLTRB(
                 AppSpacing.screenH,
@@ -395,7 +466,11 @@ class _TimetableScreenState extends State<TimetableScreen> {
           child: fullUnavailable
               ? _unavailableStateBody()
               : classes.isEmpty
-                  ? _emptyStateBody(selectedDay, isDark)
+                  ? _emptyStateBody(
+                      selectedDay,
+                      isDark,
+                      makeupUnavailable: _makeupUnavailable,
+                    )
                   : GridView.builder(
                       padding: const EdgeInsets.all(AppSpacing.screenH),
                       physics: const AlwaysScrollableScrollPhysics(
@@ -456,7 +531,7 @@ class _TimetableScreenState extends State<TimetableScreen> {
           : _error != null
               ? ErrorRetryWidget(
                   message: ErrorRetryWidget.friendlyMessage(_error!),
-                  onRetry: _load,
+                  onRetry: _retryRefresh,
                 )
               : RefreshIndicator(
                   onRefresh: _onRefresh,

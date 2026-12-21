@@ -1,7 +1,8 @@
 # PROJECT PROGRESS — LPU ReTouch architectural stabilization (24 phases)
 
-Last updated: **Phase 02 complete, including physical-device verification (2026-12-21)**.
+Last updated: **Phase 03 implementation, automated verification and physical-device verification complete (2026-12-21)**.
 Phase 01 baseline commit: `b79d7ccc8a175350f072e451f02569f6c0c88d88` (branch `main`, tracked tree clean at that point).
+Phase 03 base commit: `f47480c38e5a7e36267ec89ac0fd08dfef57c8a8` (Phase 03 changes are uncommitted in the working tree).
 Authoritative reference for all future phases: this `docs/engineering/` directory.
 
 **Rule for future agents:** update this file at the end of every phase; preserve existing
@@ -14,11 +15,11 @@ or tests. Make minimal targeted edits consistent with surrounding code. Run `flu
 ## Status checklist
 
 Legend: `[x]` complete · `[~]` in progress · `[ ]` not started · `[!]` blocked.
-Phases 01 and 02 are complete. Do not begin Phase 03 without explicit instruction.
+Phases 01–03 are complete. Do not begin Phase 04 without explicit instruction.
 
 - [x] **01 Project baseline** — COMPLETE
-- [x] **02 Demo data removal** — COMPLETE (this phase)
-- [ ] 03 Manual refresh repair
+- [x] **02 Demo data removal** — COMPLETE
+- [x] **03 Manual refresh repair** — COMPLETE (automated + physical-device verification)
 - [ ] 04 Cache lifecycle repair
 - [ ] 05 HTTP retry safety
 - [ ] 06 Authentication concurrency
@@ -211,18 +212,195 @@ tracked on top and must be reverted separately if rolling back.
 
 ---
 
-## Phase 03 — Manual refresh repair (NOT STARTED)
+## Phase 03 — Manual refresh repair (COMPLETE; PHYSICAL-DEVICE VERIFICATION COMPLETE 2026-12-21)
 
-- **Goal:** ensure pull-to-refresh genuinely bypasses caches and propagates `forceRefresh`.
-- **Known locations:** `lib/services/auth_service.dart:444-467` (no `forceRefresh` on
-  `fetchTimetable`/`fetchMakeupAdjustments`, wrappers swallow errors); `lib/services/student_service.dart:31-48,159-190`;
-  `lib/screens/dashboard_screen.dart:105-155,148`; `lib/screens/timetable_screen.dart:59-79,174-177`;
-  attendance/fees/results etc. already pass `forceRefresh` per README §13.
-- **Remaining issue:** finding B; plus `validateSession` probe in timetable refresh
-  (`timetable_screen.dart:63-65`) is a blocking network call.
-- **Tests:** fake service/characterization tests for forceRefresh propagation; manual refresh
-  after TTL; no duplicate fetch.
-- **Acceptance:** manual refresh updates data regardless of cache age; all wrapper APIs consistent.
+**Scope executed:** repaired `forceRefresh` propagation from both schedule screens through
+`AuthService` wrappers into `StudentService` and the existing Hive cache; repaired overlapping
+refresh handling and screen-local stale-response protection; corrected the Phase 02 follow-up
+edge cases (makeup-only preservation, contradictory empty/partial messaging, explicit retry
+freshness); added isolated production-service cache tests and widget regression/interaction tests.
+No auth-concurrency, HTTP retry policy, global deduplication, repository, navigation, theme,
+rendering, dependency or golden changes.
+
+**Confirmed root cause (Finding B):**
+- `AuthService.fetchTimetable()` and `AuthService.fetchMakeupAdjustments()` exposed no
+  `forceRefresh` parameter and always called `StudentService().fetchTimetableRows()` /
+  `fetchMakeups()` with the default `forceRefresh: false`.
+- `DashboardScreen._load` called both wrappers without `forceRefresh`; `TimetableScreen._load`
+  called a blocking `validateSession()` and then both wrappers without `forceRefresh`.
+- `StudentService._cachedList` returned any unexpired cache hit (6 h timetable/makeup TTL) before
+  fetching, so pull-to-refresh and explicit retries could display stale cached data and avoid the
+  network entirely.
+
+**Previous refresh call chain:**
+`RefreshIndicator` → `DashboardScreen._onRefresh/_load(forceRefresh:true)` or
+`TimetableScreen._onRefresh/_load(forceRefresh:true)` → plain `AuthService.fetchTimetable()` /
+`fetchMakeupAdjustments()` (parameter dropped) → `StudentService.fetchTimetableRows()` /
+`fetchMakeups()` with `forceRefresh: false` → `_cachedList` returns unexpired Hive cache (no
+network request). Timetable also awaited `AuthService.validateSession()` (extra blocking probe
+network request through `_probeDio`) before the fetches.
+
+**Corrected refresh call chain:**
+`RefreshIndicator`/explicit Try Again → `_load(forceRefresh:true)` →
+`AuthService.fetchTimetable({forceRefresh:true})` + `fetchMakeupAdjustments({forceRefresh:true})`
+→ `StudentService.fetchTimetableRows(forceRefresh:true)` / `fetchMakeups(forceRefresh:true)` →
+`_cachedList` bypasses `CacheService.get` → existing `ApiClient` GET → `_validatedRows` + error-row
+validation → parse → `CacheService.set` on success → parsed result returned to screen. Normal
+initial/non-forced loads retain cache-first `forceRefresh:false` behaviour. Timetable refresh no
+longer performs the manual `validateSession()` preflight.
+
+**ForceRefresh propagation changes:**
+- `lib/services/auth_service.dart`: added optional `bool forceRefresh = false` to
+  `fetchTimetable` and `fetchMakeupAdjustments`; forwarded to `StudentService.fetchTimetableRows`
+  and `fetchMakeups`. Return types (`Future<List<dynamic>?>`) and existing catch/null contract
+  preserved; no duplicate cache handling or new HTTP client introduced.
+- `lib/services/student_service.dart`: `_cachedList` now parses/validates the fresh response
+  before writing cache; added `_validatedRows` so non-collection payloads, empty maps and lists
+  containing only non-map values throw instead of becoming a successful empty result; error-only
+  rows still throw; valid `[]` and placeholder-only rows remain successful empty results.
+- `lib/services/cache_service.dart`: added optional `init({String? path})` injection seam for
+  isolated temporary Hive storage in tests; production callers still use `initFlutter()`.
+- `lib/screens/dashboard_screen.dart`, `lib/screens/timetable_screen.dart`: forward `forceRefresh`
+  to both wrappers; explicit retry actions request fresh data; initial loads stay cache-first.
+
+**Cache correctness and evidence:**
+- Manual `forceRefresh` skips only the read shortcut for that key, requests fresh network data,
+  validates before writing, updates that cache key on success, and leaves unrelated keys and
+  previous valid entries untouched on failure. A legitimate successful `[]` replaces the cache
+  entry and clears outdated schedule classes.
+- Production-path tests (`test/production_schedule_cache_test.dart`) exercise real
+  `AuthService` → `StudentService` → `ApiClient` → real Hive `CacheService` with only the Dio
+  adapter replaced by a controlled fake transport and an isolated temp cache directory +
+  mocked secure storage (synthetic IDs only).
+- Actual fake-transport invocation counts recorded by those tests:
+  - Timetable: normal cached load **0** requests; forced refresh with updated row **1** request
+    (CSE416 replaces CSE414); subsequent normal load **0** additional requests; forced refresh
+    against HTTP 500 **1** request (non-transient, returns `null`, CSE416/cache preserved);
+    subsequent normal load **0** additional requests; forced refresh with legitimate `[]`
+    **1** request (cache updated to empty); normal load after empty **0** additional requests.
+  - Malformed forced response: **1** request, returns `null`, prior CSE417 cache preserved.
+  - Transient connection-error forced refresh: **3** transport attempts (1 initial + existing
+    `ApiConfig.maxRetries = 2`), returns `null`, prior CSE418 cache preserved.
+  - Makeup: same 0/1/1 cycle with CSE420 → CSE421 → failure → empty `[]`, preserving valid cache
+    on HTTP 500 and malformed response.
+  - Unrelated-key test: seeded makeups and unrelated key content remain intact after forced
+    timetable refresh.
+
+**Session validation decision and justification:**
+- Removed the manual `await _authService.validateSession()` from `TimetableScreen` refresh loads.
+- `validateSession()` used `_probeDio` (interceptor-free) to make an extra `StudentBasicInfo...`
+  request solely to pre-detect a rejected session and trigger `_silentRelogin`. Every schedule
+  request already goes through `AuthService._dio`, whose response/error interceptors detect
+  session-expired bodies and 401 responses and perform silent re-login/force-logout.
+- Therefore the preflight was redundant for schedule requests and unnecessarily blocked/doubled
+  network work on manual refresh. Authentication, session expiry, revocation, QuitApp handling and
+  logout paths are untouched; the app-startup `validateSession()` in `lib/main.dart` remains.
+- Covered by a regression assertion that timetable refresh makes no `validateSession()` call.
+
+**Overlapping refresh handling:**
+- Both screens coordinate forced refreshes with a screen-local `_refreshInFlight` future:
+  repeated pull-to-refresh/refresh calls during an active forced refresh await the existing
+  operation instead of duplicating fetches.
+- A per-screen request generation counter (`_requestGeneration`) prevents an older normal load
+  (including the delayed initial load) from overwriting a newer forced refresh result; stale
+  responses return without `setState`. A newly requested forced refresh is not ignored while a
+  normal initial load is running.
+- Refresh flags/errors reset reliably at start and in completion/exception paths;
+  `mounted` checks prevent setState-after-dispose. Profile background refresh also respects the
+  generation guard for user data. Cross-screen coordination remains outside this phase (Phase 08/09).
+
+**Phase 02 follow-up corrections:**
+- **9A makeup-only preservation:** Dashboard and Timetable now count date-aware visible makeup
+  classes as existing schedule content (`_hasVisibleTodayMakeups` / date-in-week selected-day
+  makeup check), so makeup-only schedules are not replaced by skeleton on refresh and survive
+  refresh failures (including thrown exceptions) on both screens.
+- **9B contextual messaging:** When the regular timetable succeeds with no classes but makeup
+  loading fails, Dashboard shows "No regular classes found" / "Makeup schedule is unavailable."
+  and Timetable shows "No regular classes scheduled for <day>" plus "Makeup schedule is
+  unavailable." instead of claiming a clear day. Legitimate empty regular+makeup responses keep
+  existing messages. Duplicate notices are suppressed when the empty state or refresh-failure
+  notice already communicates the condition.
+- **9C explicit retry:** Timetable `ErrorRetryWidget`/unavailable state and Dashboard
+  `ErrorRetryWidget` now call force-refreshing retry handlers (Timetable retry also shows loading
+  state); pull-to-refresh keeps content visible without replacing it with a skeleton.
+- `TimetableScreenState` was made public with an `@visibleForTesting` `reload()` seam to test a
+  forced refresh starting during an in-flight initial load; no production API contract changed.
+
+**Automated verification:**
+- `flutter analyze`: **0 errors, 25 warnings, 324 info = 349** — identical to Phase 02 baseline
+  (0 new diagnostics).
+- `flutter test`: **132 passed / 0 failed / 0 skipped**, 15 test files (104 → 132; +28 tests:
+  7 production-service/cache unit tests in `test/production_schedule_cache_test.dart`, 21 widget
+  tests in `test/schedule_refresh_test.dart`; existing 23 schedule-state tests preserved with
+  fake signatures updated). Both existing golden tests pass unchanged.
+- Coverage maps requested scenarios 01–32: propagation (02/03/04/05/06/07/08), production cache
+  bypass/preservation/empty/malformed/unrelated keys (09–16), data preservation/messaging
+  (17–22), concurrency/lifecycle (23–28), interaction drag/indicator (29–32; 29 locked by the
+  existing Phase 02 short-grid drag test).
+
+**Physical-device verification:** **COMPLETE (2026-12-21)**. Verified on the connected Xiaomi
+`23027RAD4I` (Android 15 / API 35, 1080×2400) using an isolated temporary
+preview copy with separate `applicationId` `com.lputouch.lpu_touch_preview` and label, built from
+the current working tree. The harness rendered the real `DashboardScreen` and `TimetableScreen`
+through real `AuthService` → `StudentService` → `ApiClient` → Hive `CacheService`, replacing only
+the Dio `HttpClientAdapter` with a synthetic recording transport and seeding synthetic secure
+storage/rows (no live APIs, credentials, real student data or real app package access); the temp
+Hive cache was isolated to the preview package. All **22 scripted checks passed** (12 Dashboard
+D01–D12, 12 Timetable T01–T12), covering all 18 requested scenarios and milestones:
+- Initial cache-first render `CSE416`; manual pull-to-refresh bypassed the fresh 6 h cache and
+  updated `CSE416 → CSE417 → CSE418` with timetable/makeup requests on call 2/3 (status 200) and
+  no duplicate requests. Repeated refreshes preserved this behavior on both screens.
+- Failed refresh (HTTP 500 on call 2) preserved `CSE416` and showed the refresh-failed notice;
+  the next successful refresh updated to `CSE419` and cleared the notice (both screens).
+- A 3 s delayed refresh kept the old card visible during the in-flight request (no skeleton
+  swap), then updated to `CSE418` with exactly one additional timetable request. A second swipe
+  while that refresh was in flight produced no third request (screen-local coalescing).
+- Dashboard explicit `Try Again` after a synthetic profile-read failure forced fresh schedule
+  data (`CSE422 → CSE423` on timetable call 2), proving cached data from the failed initial
+  attempt was bypassed; Timetable `Try Again` after initial HTTP 500 recovered to `CSE424` on
+  call 2.
+- Makeup-only schedule (`CSE430`) survived a 3 s slow refresh, updated to `CSE431`, and was
+  preserved with the refresh-failed notice when both endpoints failed on call 3; regular+makeup
+  failure rendered regular classes with the makeup-unavailable notice only.
+- Empty regular + failed makeup showed contextual copy (not a "clear day" claim) and recovered
+  the normal empty state after refresh; dragging on an empty schedule refreshed to `CSE450`.
+- Selected weekday `WED` remained selected and updated `CSE460 → CSE461` after refresh; the
+  short one-class grid supported pull-to-refresh on device.
+- Logcat showed no Flutter exceptions, overflows or errors; only the expected synthetic
+  HTTP 500 fetch-failure logs. The preview package was uninstalled and the temporary copy,
+  build artifacts and outside-repo screenshots/UI dumps were removed. The real package
+  `com.lputouch.lpu_touch` and its data were never modified (only that package remains installed).
+
+**Performance/resource notes:** No new animations, filters, global listeners or continuous work.
+Manual Timetable refresh removes one redundant blocking network probe (faster failure/success
+path). No new rendering/complexity costs; device verification above was functional (debug preview
+build), not a Phase 23 profile/timeline measurement.
+
+**Files changed:** `lib/screens/dashboard_screen.dart`, `lib/screens/timetable_screen.dart`,
+`lib/services/auth_service.dart`, `lib/services/cache_service.dart`,
+`lib/services/student_service.dart`, `test/schedule_states_test.dart`.
+**Files created:** `test/production_schedule_cache_test.dart`,
+`test/schedule_refresh_test.dart`.
+
+**Remaining limitations / follow-ups:**
+- Phase 04 cache lifecycle defects remain: `CacheService.get` still deletes stale entries before
+  `getStale` can read them (finding C), `_cachedList` has no stale-on-error fallback (N-05), and
+  `CacheService.set` remains three non-atomic writes (N-08). Manual forced refresh avoids these by
+  bypassing the read shortcut and only writing after validation; normal expired-cache reads still
+  follow existing semantics until Phase 04.
+- Cache ordering/deduplication across two screens (or multiple callers) is not globally
+  coordinated; screen-local generation guards cover each screen's own overlap. Shared repository/
+  request coordination remains Phase 08/09.
+- `AuthService` wrappers still log and return `null` on failure (N-12/G); screens distinguish
+  `null` from valid `[]`. Logging hygiene and auth concurrency belong to later phases.
+- Physical-device verification is complete; no known Phase 03 blockers remain. Global cross-screen
+  request coordination, auth-concurrency policy and cache lifecycle fixes stay in their later
+  phases.
+
+**Rollback:** revert the 5 changed `lib/` files, the `test/schedule_states_test.dart` fake
+signature update and this documentation; delete `test/production_schedule_cache_test.dart` and
+`test/schedule_refresh_test.dart`. No database/migration, dependency or committed asset changes.
+The working tree started from base commit `f47480c38e5a7e36267ec89ac0fd08dfef57c8a8`.
 
 ## Phase 04 — Cache lifecycle repair (NOT STARTED)
 
@@ -488,11 +666,11 @@ tracked on top and must be reverted separately if rolling back.
 ## Handoff protocol for next agent
 
 1. Read `docs/engineering/00_PROJECT_BASELINE.md`, `02_ISSUE_REGISTER.md`, and this file.
-2. Verify git state: `git status --porcelain`. Phase 02 is on `main` (`0388356`, plus the
-   physical-verification follow-up on top; source baseline `b79d7cc`). Preserve unrelated
-   untracked files; do not reset/clean.
+2. Verify git state: `git status --porcelain`. Phase 03 changes are uncommitted on `main` on top
+   of `f47480c` (Phase 02). Preserve unrelated untracked files; do not reset/clean.
 3. Re-run `flutter analyze` and `flutter test` before changes and record counts (current
-   baseline: 0 errors / 25 warnings / 324 info; 104 pass).
+   baseline after Phase 03: 0 errors / 25 warnings / 324 info; 132 pass). Phase 03 physical-device
+   verification is complete (2026-12-21).
 4. Execute only the next explicitly approved phase; keep changes minimal; add tests in the same
    phase for the matrix in `04_TEST_BASELINE.md`; update `PROJECT_PROGRESS.md` and relevant docs.
 5. If device measurements are needed, ensure the Xiaomi 23027RAD4I is unlocked and awake; use a

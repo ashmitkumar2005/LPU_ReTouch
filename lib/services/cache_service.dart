@@ -32,9 +32,14 @@ class CacheService {
 
   // ── Initialisation (call once in main()) ───────────────────────────────────
 
-  Future<void> init() async {
+  Future<void> init({String? path}) async {
     if (_data != null) return; // already open
-    await Hive.initFlutter();
+    if (path != null) {
+      // Isolated storage location (used by tests with a temporary directory).
+      Hive.init(path);
+    } else {
+      await Hive.initFlutter();
+    }
     _data = await Hive.openBox<String>(_boxData);
     _meta = await Hive.openBox<int>(_boxMeta);
   }

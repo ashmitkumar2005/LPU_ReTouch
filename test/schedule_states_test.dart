@@ -77,7 +77,7 @@ class _FakeAuthService implements AuthService {
   int makeupCalls = 0;
 
   @override
-  Future<List<dynamic>?> fetchTimetable() async {
+  Future<List<dynamic>?> fetchTimetable({bool forceRefresh = false}) async {
     timetableCalls++;
     final gate = timetableGate;
     if (gate != null) return gate.future;
@@ -86,7 +86,9 @@ class _FakeAuthService implements AuthService {
   }
 
   @override
-  Future<List<dynamic>?> fetchMakeupAdjustments() async {
+  Future<List<dynamic>?> fetchMakeupAdjustments({
+    bool forceRefresh = false,
+  }) async {
     makeupCalls++;
     if (makeupFails) return null;
     return makeups;

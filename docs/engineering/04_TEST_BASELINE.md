@@ -1,5 +1,77 @@
 # 04 — Test Baseline
 
+## Phase 03 update — Manual refresh repair (2026-12-21; automated and physical verification complete)
+
+Commands: `flutter analyze` and `flutter test` (both exit 0). Added two synthetic test files
+with no dependency changes, no golden regeneration and no real API calls/credentials/student
+data. Existing `test/schedule_states_test.dart` tests were preserved (fake `AuthService`
+signatures updated for the new optional `forceRefresh` parameter).
+
+| Metric | Phase 01 historical | Phase 02 historical | Phase 03 current |
+|---|---|---|---|
+| Total / passed | 81 / 81 | 104 / 104 | **132 / 132** |
+| Failed / skipped | 0 / 0 | 0 / 0 | **0 / 0** |
+| Test files | 12 | 13 | **15** |
+| Unit tests | 67 | 67 | **74** (+7 production cache tests) |
+| Widget tests (incl. 2 goldens) | 14 | 37 | **58** (+21 refresh tests) |
+| Analyzer errors / warnings / info | 0 / 25 / 324 | 0 / 25 / 324 | **0 / 25 / 324** (unchanged) |
+| Goldens | 2 unchanged | 2 unchanged | **2 unchanged, both pass** |
+
+### New files and coverage
+
+- `test/production_schedule_cache_test.dart` (7 unit tests): real
+  `AuthService`/`StudentService`/`ApiClient`/Hive `CacheService` path with a fake
+  `HttpClientAdapter` transport, mocked secure storage and an isolated temporary Hive directory
+  (`CacheService.init(path: ...)`). Covers unexpired 6 h cache served with 0 requests, forced
+  refresh bypass/update (1 request), failed refresh cache preservation (HTTP 500 = 1 attempt;
+  transient connection error = existing 3-attempt retry policy), malformed response rejection
+  without cache overwrite, successful `[]` replacing cache, makeup path parity, unrelated
+  cache keys preserved, and manual refresh after cache TTL bypassing/updating expired data.
+- `test/schedule_refresh_test.dart` (21 widget tests): production `DashboardScreen` /
+  `TimetableScreen` with injected fakes and mocked `SharedPreferences`. Covers forceRefresh
+  propagation, explicit retry freshness, makeup-only data preservation, failure preservation and
+  contextual messaging, retry clearing notices, coalescing duplicate refreshes, stale initial
+  response discard, exception recovery, dispose safety, weekday preservation, drag
+  pull-to-refresh on empty states and `RefreshIndicator` lifecycle.
+
+### Scenario coverage map (01–32)
+
+| Scenario | Test(s) |
+|---|---|
+| 01/02/03/04/05/06/07/08 propagation + explicit retries | `refresh propagation` group (4 tests; 01/03/04, 02/05/06, 07, 08) |
+| 09–16 production cache path | `production_schedule_cache_test.dart` (7 tests: timetable/makeup bypass, update, preserve, empty, malformed, retry, unrelated keys, expired TTL refresh) |
+| 17 makeup-only preservation | 2 refresh-in-progress tests + failure test in `data preservation and messaging` |
+| 18–19 failure preservation / notices | `data preservation and messaging` group |
+| 20 successful empty refresh clears data | `successful empty refresh clears previously populated schedule` |
+| 21 retry clears failure notice | `21 successful retry clears previous refresh failure notice` |
+| 22 contextual empty + makeup unavailable | `22 empty regular schedule with failed makeup...` |
+| 23/24/28 coalescing + stale discard | `23 rapid duplicate...`, `23b rapid duplicate dashboard...`, `24/28 forced refresh during initial load...` |
+| 25 exception recovery | `25 refresh flags reset after exceptions...` |
+| 26 dispose safety | `26 disposing screen during refresh...` |
+| 27 weekday preservation | `27 selected weekday is preserved across refresh` |
+| 29 short-grid drag | Existing Phase 02 test `13 short non-empty timetable grid supports pull-to-refresh` |
+| 30–32 gesture/indicator | `interaction` group (4 tests) |
+
+Physical-device verification of the Phase 03 scenarios is **complete** (2026-12-21) on the
+connected Xiaomi `23027RAD4I` (Android 15/API 35, 1080×2400). An isolated
+temporary preview copy with separate `applicationId` `com.lputouch.lpu_touch_preview` and label
+rendered the real `DashboardScreen`/`TimetableScreen` through the real
+`AuthService`/`StudentService`/`ApiClient`/Hive `CacheService`, replacing only the Dio transport
+with a synthetic recording fake and using synthetic rows/secure-storage IDs and temporary cache
+(no live APIs, credentials or real student data). All 22 scripted checks passed (12 Dashboard,
+12 Timetable), covering forceRefresh cache bypass/update on repeated manual refreshes, failed
+refresh preservation + notice and recovery clearing, explicit `Try Again` freshness after both
+screens' failure states, 3 s slow refresh UI preservation/update, duplicate-swipe coalescing
+(no extra request), makeup-only slow/update/failure preservation, regular+makeup failure notice,
+empty+makeup-failure contextual messaging and recovery, empty-state drag refresh, weekday
+preservation (`WED`), and short-grid pull-to-refresh. Logcat had no Flutter exceptions,
+overflows or errors (only expected synthetic HTTP 500 fetch logs). The preview package,
+temporary build copy and outside-repo screenshots/UI dumps were removed; the real package
+`com.lputouch.lpu_touch` and its data were untouched. Phase 02 device verification above remains
+historical record; Phase 01 baseline below is preserved unchanged.
+
+---
+
 ## Phase 02 update — Demo removal and schedule states (2026-12-21)
 
 Command: `flutter test` (exit 0). Added `test/schedule_states_test.dart` with **23 synthetic
