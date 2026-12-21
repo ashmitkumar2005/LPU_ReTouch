@@ -1,9 +1,11 @@
 import 'package:flutter/material.dart';
 
+import '../core/submission/campus/campus_submission_support.dart';
+import '../core/submission/submission_controller.dart';
+import '../core/submission/submission_outcome.dart';
 import '../core/theme/app_text_styles.dart';
 import '../core/theme/design_tokens.dart';
 import '../models/campus_models.dart';
-import '../models/model_utils.dart';
 import '../services/api_client.dart';
 import '../services/campus_service.dart';
 import '../widgets/dynamic_fields.dart';
@@ -32,13 +34,17 @@ class _MessLaundryScreenState extends State<MessLaundryScreen> {
   List<Map<String, dynamic>> _messLog = const [];
   List<Map<String, dynamic>> _laundryItems = const [];
   List<LaundryRecord> _laundryRecords = const [];
+  int _loadGeneration = 0;
 
   // Mess scan form (SendingObject: {MealName, MessName, DeviceId})
   static const _mealOptions = ['BreakFast', 'Lunch', 'Dinner', 'Tea'];
   String _mealName = 'Lunch';
   final TextEditingController _messNameCtrl = TextEditingController();
-  bool _messSubmitting = false;
+  final SubmissionController _messController = SubmissionController();
   String? _messResult;
+  String? _lastMessScanFingerprint;
+
+  final Map<String, SubmissionController> _laundryCancelControllers = {};
 
   @override
   void initState() {
@@ -48,70 +54,335 @@ class _MessLaundryScreenState extends State<MessLaundryScreen> {
 
   @override
   void dispose() {
+    _messController.dispose();
     _messNameCtrl.dispose();
+    for (final controller in _laundryCancelControllers.values) {
+      controller.dispose();
+    }
+    _laundryCancelControllers.clear();
     super.dispose();
   }
 
+  SubmissionController _laundryCancelControllerFor(String id) {
+    return _laundryCancelControllers.putIfAbsent(id, SubmissionController.new);
+  }
+
+  void _snack(String msg, {SnackBarAction? action}) {
+    if (!mounted) return;
+    final messenger = ScaffoldMessenger.of(context);
+    messenger.clearSnackBars();
+    messenger.showSnackBar(
+      SnackBar(
+        content: Text(msg),
+        behavior: SnackBarBehavior.floating,
+        action: action,
+      ),
+    );
+  }
+
   Future<void> _submitMessScan() async {
+    final priorUncertain = _messController.outcome?.isUncertain ?? false;
+    if (!_messController.beginValidation()) return;
+
+    // Snapshot the scan and meal selection before any asynchronous work.
     final messName = _messNameCtrl.text.trim();
-    if (messName.isEmpty) {
-      _snack('Enter the mess name / QR value.');
-      return;
-    }
-    setState(() { _messSubmitting = true; _messResult = null; });
+    final mealName = _mealName;
+    final fingerprint = messScanFingerprint(messName);
+    var keepGuard = true;
+
     try {
-      final deviceId = await ApiClient().deviceId;
-      final resp = await _service.submitMessScan(
-        mealName: _mealName,
-        messName: messName,
-        deviceId: deviceId,
+      if (messName.isEmpty) {
+        _messController.cancelValidation();
+        keepGuard = false;
+        _snack('Enter the mess name / QR value.');
+        return;
+      }
+      if (mealName.isEmpty) {
+        _messController.cancelValidation();
+        keepGuard = false;
+        _snack('Select a meal before submitting.');
+        return;
+      }
+
+      final sameScan = _lastMessScanFingerprint == fingerprint;
+      if (priorUncertain && sameScan) {
+        final action = await showDialog<_MessRescanAction>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: const Text('Previous scan unconfirmed'),
+            content: const Text(
+              'The previous meal scan was not confirmed. Scanning the same code again may create a duplicate entry.',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () =>
+                    Navigator.pop(ctx, _MessRescanAction.cancel),
+                child: const Text('Cancel'),
+              ),
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, _MessRescanAction.check),
+                child: const Text('Check mess history'),
+              ),
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, _MessRescanAction.scanAnyway),
+                child: const Text('Scan anyway'),
+              ),
+            ],
+          ),
+        );
+        if (action == null || action == _MessRescanAction.cancel) {
+          _messController.cancelValidation();
+          keepGuard = false;
+          return;
+        }
+        if (action == _MessRescanAction.check) {
+          await _checkMessHistory();
+          _messController.cancelValidation();
+          keepGuard = false;
+          return;
+        }
+      }
+
+      if (!_messController.startSubmission()) {
+        keepGuard = false;
+        return;
+      }
+      _lastMessScanFingerprint = fingerprint;
+      if (mounted) {
+        setState(() => _messResult = null);
+      }
+
+      SubmissionOutcome outcome;
+      try {
+        final deviceId = await ApiClient().deviceId;
+        if (!mounted) {
+          if (!_messController.isDisposed) {
+            _messController.complete(const SubmissionOutcome.uncertain(
+                CampusSubmissionMessages.messUncertain));
+          }
+          keepGuard = false;
+          return;
+        }
+        final resp = await _service.submitMessScan(
+          mealName: mealName,
+          messName: messName,
+          deviceId: deviceId,
+        );
+        outcome = classifyMessScanResponse(resp);
+      } catch (error) {
+        outcome = classifyCampusSubmissionError(
+          error,
+          rejectionFallback: CampusSubmissionMessages.messRejection,
+          uncertainMessage: CampusSubmissionMessages.messUncertain,
+          preDispatchMessage: CampusSubmissionMessages.signInAgain,
+        );
+      }
+
+      _messController.complete(outcome);
+      keepGuard = false;
+      if (!mounted) return;
+
+      setState(() => _messResult = outcome.message);
+      _snack(
+        outcome.message,
+        action: outcome.isUncertain
+            ? SnackBarAction(
+                label: 'Check mess history',
+                onPressed: () => _checkMessHistory(),
+              )
+            : null,
       );
-      final rows = CampusService.rowsOf(resp);
-      final msg = rows.isNotEmpty
-          ? rows.map((r) => r.entries.map((e) => '${e.key}: ${e.value}').join(' · ')).join('\n')
-          : 'Submitted';
+      if (outcome.isSuccess) {
+        await _refreshMessHistory();
+      }
+    } finally {
+      if (keepGuard &&
+          !_messController.isDisposed &&
+          _messController.isBusy) {
+        _messController.complete(const SubmissionOutcome.uncertain(
+            CampusSubmissionMessages.messUncertain));
+      }
+    }
+  }
+
+  Future<void> _checkMessHistory() async {
+    try {
+      final rows = await _service.fetchMessHistory(forceRefresh: true);
       if (!mounted) return;
-      setState(() { _messSubmitting = false; _messResult = msg; });
-      _snack(msg);
-      await _load(forceRefresh: true);
-    } catch (e) {
+      setState(() {
+        _messLog = rows;
+        _messResult =
+            'Mess history refreshed. Review it before scanning the same code again.';
+      });
+    } catch (_) {
       if (!mounted) return;
-      setState(() { _messSubmitting = false; _messResult = 'Failed: $e'; });
-      _snack('Failed: $e');
+      setState(() {
+        _messResult = 'Could not refresh mess history. Please try again.';
+      });
+    }
+  }
+
+  Future<void> _refreshMessHistory() async {
+    try {
+      final rows = await _service.fetchMessHistory(forceRefresh: true);
+      if (!mounted) return;
+      setState(() => _messLog = rows);
+    } catch (_) {
+      // Best-effort read-only refresh; a failed refresh never re-sends a scan.
     }
   }
 
   Future<void> _cancelLaundry(LaundryRecord r) async {
-    String? id;
-    for (final k in ['Id', 'ID', 'id', 'laundryId', 'LaundryId']) {
-      final v = r.raw[k]?.toString().trim();
-      if (v != null && v.isNotEmpty) {
-        id = v;
-        break;
-      }
-    }
+    final id = laundryRecordId(r.raw);
     if (id == null) {
       _snack('No laundry id on this record.');
       return;
     }
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Cancel laundry?'),
-        content: Text('Token ${r.tokenNo} will be cancelled.'),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('No')),
-          TextButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Yes')),
-        ],
-      ),
-    );
-    if (ok != true) return;
+    final controller = _laundryCancelControllerFor(id);
+    final priorUncertain = controller.outcome?.isUncertain ?? false;
+    if (!controller.beginValidation()) return;
+
+    final recordId = id;
+    final tokenNo = r.tokenNo;
+    var keepGuard = true;
     try {
-      await _service.cancelLaundry(id: id, remarks: 'Cancelled from LPU ReTouch');
-      _snack('Laundry cancelled');
-      await _load(forceRefresh: true);
-    } catch (e) {
-      _snack('Cancel failed: $e');
+      final _UncertainLaundryCancelAction? choice =
+          await showDialog<_UncertainLaundryCancelAction>(
+        context: context,
+        builder: (ctx) {
+          if (priorUncertain) {
+            return AlertDialog(
+              title: const Text('Previous cancellation unconfirmed'),
+              content: Text(
+                'The previous cancellation for laundry token $tokenNo was not confirmed. Trying again may send a duplicate request.',
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(
+                      ctx, _UncertainLaundryCancelAction.cancel),
+                  child: const Text('No'),
+                ),
+                TextButton(
+                  onPressed: () =>
+                      Navigator.pop(ctx, _UncertainLaundryCancelAction.check),
+                  child: const Text('Check laundry'),
+                ),
+                TextButton(
+                  onPressed: () => Navigator.pop(
+                      ctx, _UncertainLaundryCancelAction.cancelAnyway),
+                  child: const Text('Cancel anyway'),
+                ),
+              ],
+            );
+          }
+          return AlertDialog(
+            title: const Text('Cancel laundry?'),
+            content: Text('Token $tokenNo will be cancelled.'),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(
+                    ctx, _UncertainLaundryCancelAction.cancel),
+                child: const Text('No'),
+              ),
+              TextButton(
+                onPressed: () =>
+                    Navigator.pop(ctx, _UncertainLaundryCancelAction.confirm),
+                child: const Text('Yes'),
+              ),
+            ],
+          );
+        },
+      );
+
+      if (choice == null || choice == _UncertainLaundryCancelAction.cancel) {
+        controller.cancelValidation();
+        keepGuard = false;
+        return;
+      }
+      if (choice == _UncertainLaundryCancelAction.check) {
+        controller.cancelValidation();
+        keepGuard = false;
+        await _checkLaundryHistory();
+        return;
+      }
+      if (priorUncertain && choice != _UncertainLaundryCancelAction.cancelAnyway) {
+        controller.cancelValidation();
+        keepGuard = false;
+        return;
+      }
+      if (!priorUncertain && choice != _UncertainLaundryCancelAction.confirm) {
+        controller.cancelValidation();
+        keepGuard = false;
+        return;
+      }
+
+      if (!controller.startSubmission()) {
+        keepGuard = false;
+        return;
+      }
+
+      SubmissionOutcome outcome;
+      try {
+        final resp = await _service.cancelLaundry(
+          id: recordId,
+          remarks: 'Cancelled from LPU ReTouch',
+        );
+        outcome = classifyLaundryCancelResponse(resp);
+      } catch (error) {
+        outcome = classifyCampusSubmissionError(
+          error,
+          rejectionFallback: CampusSubmissionMessages.laundryCancelRejection,
+          uncertainMessage: CampusSubmissionMessages.laundryCancelUncertain,
+          preDispatchMessage: CampusSubmissionMessages.signInAgain,
+        );
+      }
+
+      controller.complete(outcome);
+      keepGuard = false;
+      if (!mounted) return;
+
+      if (outcome.isSuccess) {
+        _snack(outcome.message);
+        try {
+          await _load(forceRefresh: true);
+        } catch (_) {
+          if (mounted) _snack(CampusSubmissionMessages.listRefreshFailed);
+        }
+      } else if (outcome.isUncertain) {
+        _snack(
+          outcome.message,
+          action: SnackBarAction(
+            label: 'Check laundry',
+            onPressed: () => _checkLaundryHistory(),
+          ),
+        );
+      } else {
+        _snack(outcome.message);
+      }
+    } finally {
+      if (keepGuard &&
+          !controller.isDisposed &&
+          controller.isBusy) {
+        controller.complete(const SubmissionOutcome.uncertain(
+            CampusSubmissionMessages.laundryCancelUncertain));
+      }
+    }
+  }
+
+  Future<void> _checkLaundryHistory() async {
+    try {
+      final rows = await _service.fetchLaundryRecords(forceRefresh: true);
+      if (!mounted) return;
+      _loadGeneration++;
+      setState(() {
+        _laundryRecords = rows;
+        _loading = false;
+        _error = null;
+      });
+      _snack('Laundry history refreshed.');
+    } catch (_) {
+      if (!mounted) return;
+      _snack('Could not refresh laundry history. Please try again.');
     }
   }
 
@@ -120,28 +391,38 @@ class _MessLaundryScreenState extends State<MessLaundryScreen> {
       context: context,
       isScrollControlled: true,
       showDragHandle: true,
-      builder: (_) => _NewLaundrySheet(items: _laundryItems),
+      builder: (_) => _NewLaundrySheet(
+        items: _laundryItems,
+        onRecordsRefreshed: (records) {
+          if (!mounted) return;
+          _loadGeneration++;
+          setState(() {
+            _laundryRecords = records;
+            _loading = false;
+            _error = null;
+          });
+        },
+      ),
     );
     if (ok == true) {
       await _load(forceRefresh: true);
     }
   }
 
-  void _snack(String msg) {
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(msg), behavior: SnackBarBehavior.floating),
-    );
-  }
-
   Future<void> _load({bool forceRefresh = false}) async {
-    if (mounted) setState(() { _loading = true; _error = null; });
+    final generation = ++_loadGeneration;
+    if (mounted) {
+      setState(() {
+        _loading = true;
+        _error = null;
+      });
+    }
     try {
       Future<T?> safe<T>(Future<T> Function() f) async {
         try {
           return await f();
         } catch (e) {
-          debugPrint('[MESS_LAUNDRY] partial failure: $e');
+          debugPrint('[MESS_LAUNDRY] partial failure: ${e.runtimeType}');
           return null;
         }
       }
@@ -152,18 +433,23 @@ class _MessLaundryScreenState extends State<MessLaundryScreen> {
         safe(() => _service.fetchLaundryItems(forceRefresh: forceRefresh)),
         safe(() => _service.fetchLaundryRecords(forceRefresh: forceRefresh)),
       ]);
-      if (!mounted) return;
+      if (!mounted || generation != _loadGeneration) return;
       setState(() {
-        _meals = (r[0] as List<Map<String, dynamic>>?) ?? const [];
-        _messLog = (r[1] as List<Map<String, dynamic>>?) ?? const [];
-        _laundryItems = (r[2] as List<Map<String, dynamic>>?) ?? const [];
-        _laundryRecords = (r[3] as List<LaundryRecord>?) ?? const [];
+        _meals = (r[0] as List<Map<String, dynamic>>?) ?? _meals;
+        _messLog = (r[1] as List<Map<String, dynamic>>?) ?? _messLog;
+        _laundryItems = (r[2] as List<Map<String, dynamic>>?) ?? _laundryItems;
+        _laundryRecords = (r[3] as List<LaundryRecord>?) ?? _laundryRecords;
         _loading = false;
-        if (r.every((x) => x == null)) _error = 'Could not load mess / laundry data.';
+        if (r.every((x) => x == null)) {
+          _error = 'Could not load mess / laundry data.';
+        }
       });
-    } catch (e) {
-      if (!mounted) return;
-      setState(() { _error = e.toString(); _loading = false; });
+    } catch (_) {
+      if (!mounted || generation != _loadGeneration) return;
+      setState(() {
+        _error = 'Could not load mess / laundry data.';
+        _loading = false;
+      });
     }
   }
 
@@ -207,58 +493,73 @@ class _MessLaundryScreenState extends State<MessLaundryScreen> {
   Widget _buildMessTab() {
     final children = <Widget>[
       const RecordSectionTitle('Mark Meal'),
-      RecordCard(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Wrap(
-              spacing: 8,
+      ListenableBuilder(
+        listenable: _messController,
+        builder: (context, _) {
+          final busy = _messController.isBusy;
+          return RecordCard(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                for (final m in _mealOptions)
-                  ChoiceChip(
-                    label: Text(m == 'BreakFast' ? 'Breakfast' : m),
-                    selected: _mealName == m,
-                    onSelected: (_) => setState(() => _mealName = m),
-                  ),
+                Wrap(
+                  spacing: 8,
+                  children: [
+                    for (final m in _mealOptions)
+                      ChoiceChip(
+                        label: Text(m == 'BreakFast' ? 'Breakfast' : m),
+                        selected: _mealName == m,
+                        onSelected: busy
+                            ? null
+                            : (_) => setState(() => _mealName = m),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: _messNameCtrl,
+                        decoration: const InputDecoration(
+                            hintText: 'Mess name / QR value', isDense: true),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    ElevatedButton(
+                      onPressed: busy ? null : _submitMessScan,
+                      child: busy
+                          ? const SizedBox(
+                              width: 16,
+                              height: 16,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Text('Submit'),
+                    ),
+                  ],
+                ),
+                if (_messResult != null) ...[
+                  const SizedBox(height: 8),
+                  Text(_messResult!,
+                      style: AppTextStyles.caption
+                          .copyWith(color: AppColors.textPrimary)),
+                ],
               ],
             ),
-            const SizedBox(height: 8),
-            Row(
-              children: [
-                Expanded(
-                  child: TextField(
-                    controller: _messNameCtrl,
-                    decoration: const InputDecoration(hintText: 'Mess name / QR value', isDense: true),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                ElevatedButton(
-                  onPressed: _messSubmitting ? null : _submitMessScan,
-                  child: _messSubmitting
-                      ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
-                      : const Text('Submit'),
-                ),
-              ],
-            ),
-            if (_messResult != null) ...[
-              const SizedBox(height: 8),
-              Text(_messResult!, style: AppTextStyles.caption.copyWith(color: AppColors.textPrimary)),
-            ],
-          ],
-        ),
+          );
+        },
       ),
       const RecordSectionTitle('Mess History'),
       if (_messLog.isEmpty)
-        Padding(
-          padding: const EdgeInsets.symmetric(vertical: 12),
+        const Padding(
+          padding: EdgeInsets.symmetric(vertical: 12),
           child: Text('No mess history.', style: AppTextStyles.caption),
         )
       else
         for (final m in _messLog) RecordCard(child: DynamicFields(data: m)),
       const RecordSectionTitle('Meals'),
       if (_meals.isEmpty)
-        Padding(
-          padding: const EdgeInsets.symmetric(vertical: 12),
+        const Padding(
+          padding: EdgeInsets.symmetric(vertical: 12),
           child: Text('No meal data.', style: AppTextStyles.caption),
         )
       else
@@ -287,8 +588,8 @@ class _MessLaundryScreenState extends State<MessLaundryScreen> {
       const SizedBox(height: AppSpacing.md),
       const RecordSectionTitle('My Laundry'),
       if (_laundryRecords.isEmpty)
-        Padding(
-          padding: const EdgeInsets.symmetric(vertical: 12),
+        const Padding(
+          padding: EdgeInsets.symmetric(vertical: 12),
           child: Text('No laundry records.', style: AppTextStyles.caption),
         )
       else
@@ -302,7 +603,8 @@ class _MessLaundryScreenState extends State<MessLaundryScreen> {
                     Expanded(
                       child: Text(
                         r.name.isNotEmpty ? r.name : 'Laundry',
-                        style: AppTextStyles.subhead.copyWith(fontWeight: FontWeight.w800),
+                        style: AppTextStyles.subhead
+                            .copyWith(fontWeight: FontWeight.w800),
                       ),
                     ),
                     if (r.status.isNotEmpty) InfoChip(r.status),
@@ -314,33 +616,41 @@ class _MessLaundryScreenState extends State<MessLaundryScreen> {
                   runSpacing: 4,
                   children: [
                     if (r.hostel.isNotEmpty) InfoChip('Hostel : ${r.hostel}'),
-                    if (r.totalItems.isNotEmpty) InfoChip('Clothes : ${r.totalItems}'),
+                    if (r.totalItems.isNotEmpty)
+                      InfoChip('Clothes : ${r.totalItems}'),
                     if (r.laundryDate.isNotEmpty)
-                      InfoChip('Laundry Date : ${r.laundryDate}', color: AppColors.primaryBlue),
-                    if (r.tokenNo.isNotEmpty) InfoChip('Token No : ${r.tokenNo}', color: AppColors.warning),
+                      InfoChip('Laundry Date : ${r.laundryDate}',
+                          color: AppColors.primaryBlue),
+                    if (r.tokenNo.isNotEmpty)
+                      InfoChip('Token No : ${r.tokenNo}',
+                          color: AppColors.warning),
                   ],
                 ),
                 DynamicFields(
                   data: r.raw,
                   excludeKeys: const {
-                    'name', 'Name', 'hostel', 'Hostel', 'totalItems', 'TotalItems',
-                    'laundryDate', 'LaundryDate', 'tokenNo', 'TokenNo', 'status', 'Status',
+                    'name',
+                    'Name',
+                    'hostel',
+                    'Hostel',
+                    'totalItems',
+                    'TotalItems',
+                    'laundryDate',
+                    'LaundryDate',
+                    'tokenNo',
+                    'TokenNo',
+                    'status',
+                    'Status',
                   },
                 ),
-                Align(
-                  alignment: Alignment.centerRight,
-                  child: TextButton(
-                    onPressed: () => _cancelLaundry(r),
-                    child: const Text('Cancel laundry'),
-                  ),
-                ),
+                _buildLaundryCancelAction(r),
               ],
             ),
           ),
       const RecordSectionTitle('Laundry Items'),
       if (_laundryItems.isEmpty)
-        Padding(
-          padding: const EdgeInsets.symmetric(vertical: 12),
+        const Padding(
+          padding: EdgeInsets.symmetric(vertical: 12),
           child: Text('No laundry items.', style: AppTextStyles.caption),
         )
       else
@@ -355,14 +665,51 @@ class _MessLaundryScreenState extends State<MessLaundryScreen> {
       children: children,
     );
   }
+
+  Widget _buildLaundryCancelAction(LaundryRecord r) {
+    final id = laundryRecordId(r.raw);
+    if (id == null) return const SizedBox.shrink();
+    final controller = _laundryCancelControllerFor(id);
+    return ListenableBuilder(
+      listenable: controller,
+      builder: (context, _) {
+        final busy = controller.isBusy;
+        return Align(
+          alignment: Alignment.centerRight,
+          child: TextButton(
+            onPressed: busy ? null : () => _cancelLaundry(r),
+            child: busy
+                ? const SizedBox(
+                    width: 16,
+                    height: 16,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Text('Cancel laundry'),
+          ),
+        );
+      },
+    );
+  }
 }
 
+enum _MessRescanAction { cancel, check, scanAnyway }
+
+enum _UncertainLaundryCancelAction {
+  cancel,
+  confirm,
+  check,
+  cancelAnyway,
+}
 
 /// New laundry request — POST /api/Vendor/SaveLaundry body
 /// `{deviceId, items: [{itemId, itemCount}]}` (`7320.…js`).
 class _NewLaundrySheet extends StatefulWidget {
   final List<Map<String, dynamic>> items;
-  const _NewLaundrySheet({required this.items});
+  final ValueChanged<List<LaundryRecord>>? onRecordsRefreshed;
+  const _NewLaundrySheet({
+    required this.items,
+    this.onRecordsRefreshed,
+  });
 
   @override
   State<_NewLaundrySheet> createState() => _NewLaundrySheetState();
@@ -370,9 +717,11 @@ class _NewLaundrySheet extends StatefulWidget {
 
 class _NewLaundrySheetState extends State<_NewLaundrySheet> {
   final CampusService _service = CampusService();
+  final SubmissionController _controller = SubmissionController();
   final Map<String, TextEditingController> _controllers = {};
-  bool _submitting = false;
   String? _error;
+  String? _historyNote;
+  bool _historyChecking = false;
 
   static String _idOf(Map<String, dynamic> m) {
     for (final k in ['id', 'Id', 'ID', 'itemId', 'ItemId']) {
@@ -383,7 +732,14 @@ class _NewLaundrySheetState extends State<_NewLaundrySheet> {
   }
 
   static String _labelOf(Map<String, dynamic> m) {
-    for (final k in ['name', 'Name', 'itemName', 'ItemName', 'description', 'Description']) {
+    for (final k in [
+      'name',
+      'Name',
+      'itemName',
+      'ItemName',
+      'description',
+      'Description'
+    ]) {
       final v = m[k]?.toString().trim();
       if (v != null && v.isNotEmpty) return v;
     }
@@ -392,106 +748,274 @@ class _NewLaundrySheetState extends State<_NewLaundrySheet> {
 
   @override
   void dispose() {
+    _controller.dispose();
     for (final c in _controllers.values) {
       c.dispose();
     }
     super.dispose();
   }
 
-  Future<void> _submit() async {
-    final items = <Map<String, String>>[];
-    _controllers.forEach((itemId, ctrl) {
-      final count = ctrl.text.trim();
-      if (count.isNotEmpty && count != '0') {
-        items.add({'itemId': itemId, 'itemCount': count});
-      }
+  Future<void> _checkLaundryHistory() async {
+    if (_historyChecking) return;
+    setState(() {
+      _historyChecking = true;
+      _historyNote = null;
     });
-    if (items.isEmpty) {
-      setState(() => _error = 'Please provide quantity.');
-      return;
-    }
-    setState(() { _submitting = true; _error = null; });
     try {
-      final deviceId = await ApiClient().deviceId;
-      final resp = await _service.saveLaundry(deviceId: deviceId, items: items);
+      final rows = await _service.fetchLaundryRecords(forceRefresh: true);
       if (!mounted) return;
-      final rows = CampusService.rowsOf(resp);
-      String msg = 'Submitted';
-      if (rows.isNotEmpty) {
-        final qr = asString(rows.first['qrCodeString']);
-        final m = asString(rows.first['message']);
-        msg = qr.isNotEmpty ? 'Laundry submitted (QR generated)' : (m.isNotEmpty ? m : msg);
+      widget.onRecordsRefreshed?.call(rows);
+      setState(() {
+        _historyNote =
+            'Laundry history refreshed. Review it before submitting again.';
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _historyNote = 'Could not refresh laundry history. Please try again.';
+      });
+    } finally {
+      if (mounted) {
+        setState(() => _historyChecking = false);
       }
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(msg), behavior: SnackBarBehavior.floating),
-      );
-      Navigator.pop(context, true);
-    } catch (e) {
-      if (!mounted) return;
-      setState(() { _submitting = false; _error = 'Submit failed: $e'; });
     }
+  }
+
+  Future<void> _submit() async {
+    final priorUncertain = _controller.outcome?.isUncertain ?? false;
+    if (!_controller.beginValidation()) return;
+    var keepGuard = true;
+
+    // Snapshot all current quantity inputs before validation/dispatch.
+    final rawQuantities = <String, String>{
+      for (final entry in _controllers.entries) entry.key: entry.value.text,
+    };
+    final built = buildLaundryItems(rawQuantities);
+
+    try {
+      if (built.error != null) {
+        setState(() => _error = built.error);
+        _controller.cancelValidation();
+        keepGuard = false;
+        return;
+      }
+      final items = built.items;
+
+      if (priorUncertain) {
+        final action = await showDialog<_UncertainLaundryCreateAction>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: const Text('Previous laundry request unconfirmed'),
+            content: const Text(
+              'The previous laundry request was not confirmed. Submitting again may create a duplicate request.',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () =>
+                    Navigator.pop(ctx, _UncertainLaundryCreateAction.cancel),
+                child: const Text('Cancel'),
+              ),
+              TextButton(
+                onPressed: () =>
+                    Navigator.pop(ctx, _UncertainLaundryCreateAction.check),
+                child: const Text('Check laundry history'),
+              ),
+              TextButton(
+                onPressed: () => Navigator.pop(
+                    ctx, _UncertainLaundryCreateAction.submitAnyway),
+                child: const Text('Submit anyway'),
+              ),
+            ],
+          ),
+        );
+        if (action == null ||
+            action == _UncertainLaundryCreateAction.cancel) {
+          _controller.cancelValidation();
+          keepGuard = false;
+          return;
+        }
+        if (action == _UncertainLaundryCreateAction.check) {
+          await _checkLaundryHistory();
+          _controller.cancelValidation();
+          keepGuard = false;
+          return;
+        }
+      }
+
+      if (!_controller.startSubmission()) {
+        keepGuard = false;
+        return;
+      }
+      setState(() {
+        _error = null;
+        _historyNote = null;
+      });
+
+      SubmissionOutcome outcome;
+      try {
+        final deviceId = await ApiClient().deviceId;
+        if (!mounted) {
+          if (!_controller.isDisposed) {
+            _controller.complete(const SubmissionOutcome.uncertain(
+                CampusSubmissionMessages.laundryUncertain));
+          }
+          keepGuard = false;
+          return;
+        }
+        final resp = await _service.saveLaundry(
+          deviceId: deviceId,
+          items: items,
+        );
+        outcome = classifyLaundrySaveResponse(resp);
+      } catch (error) {
+        outcome = classifyCampusSubmissionError(
+          error,
+          rejectionFallback: CampusSubmissionMessages.laundryRejection,
+          uncertainMessage: CampusSubmissionMessages.laundryUncertain,
+          preDispatchMessage: CampusSubmissionMessages.signInAgain,
+        );
+      }
+
+      _controller.complete(outcome);
+      keepGuard = false;
+      if (!mounted) return;
+
+      if (outcome.isSuccess) {
+        _showRootSnack(outcome.message);
+        Navigator.pop(context, true);
+        return;
+      }
+      setState(() {
+        _error = outcome.message;
+        _historyNote = null;
+      });
+    } finally {
+      if (keepGuard &&
+          !_controller.isDisposed &&
+          _controller.isBusy) {
+        _controller.complete(const SubmissionOutcome.uncertain(
+            CampusSubmissionMessages.laundryUncertain));
+      }
+    }
+  }
+
+  void _showRootSnack(String message) {
+    if (!mounted) return;
+    final messenger = ScaffoldMessenger.of(context);
+    messenger.clearSnackBars();
+    messenger.showSnackBar(
+      SnackBar(
+        content: Text(message),
+        behavior: SnackBarBehavior.floating,
+      ),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
     return Padding(
-      padding: EdgeInsets.fromLTRB(16, 0, 16, 16 + MediaQuery.of(context).viewInsets.bottom),
+      padding: EdgeInsets.fromLTRB(
+          16, 0, 16, 16 + MediaQuery.of(context).viewInsets.bottom),
       child: SizedBox(
         height: MediaQuery.of(context).size.height * 0.6,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text('New Laundry', style: AppTextStyles.headline.copyWith(fontSize: 17)),
-            const SizedBox(height: 10),
-            Expanded(
-              child: widget.items.isEmpty
-                  ? Center(
-                      child: Text('No laundry items available.',
-                          style: AppTextStyles.body.copyWith(color: AppColors.textTertiary)),
-                    )
-                  : ListView(
-                      children: [
-                        for (final item in widget.items)
-                          Padding(
-                            padding: const EdgeInsets.only(bottom: 8),
-                            child: Row(
-                              children: [
-                                Expanded(
-                                  child: Text(_labelOf(item),
-                                      style: AppTextStyles.body.copyWith(fontSize: 14)),
+        child: ListenableBuilder(
+          listenable: _controller,
+          builder: (context, _) {
+            final busy = _controller.isBusy || _historyChecking;
+            final lastUncertain = _controller.outcome?.isUncertain ?? false;
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('New Laundry',
+                    style: AppTextStyles.headline.copyWith(fontSize: 17)),
+                const SizedBox(height: 10),
+                Expanded(
+                  child: widget.items.isEmpty
+                      ? Center(
+                          child: Text('No laundry items available.',
+                              style: AppTextStyles.body
+                                  .copyWith(color: AppColors.textTertiary)),
+                        )
+                      : ListView(
+                          children: [
+                            for (final item in widget.items)
+                              Padding(
+                                padding: const EdgeInsets.only(bottom: 8),
+                                child: Row(
+                                  children: [
+                                    Expanded(
+                                      child: Text(_labelOf(item),
+                                          style: AppTextStyles.body
+                                              .copyWith(fontSize: 14)),
+                                    ),
+                                    SizedBox(
+                                      width: 80,
+                                      child: TextField(
+                                        controller:
+                                            _controllers.putIfAbsent(
+                                                _idOf(item),
+                                                () => TextEditingController()),
+                                        keyboardType: TextInputType.number,
+                                        decoration: const InputDecoration(
+                                            hintText: 'Qty', isDense: true),
+                                      ),
+                                    ),
+                                  ],
                                 ),
-                                SizedBox(
-                                  width: 80,
-                                  child: TextField(
-                                    controller: _controllers.putIfAbsent(_idOf(item), () => TextEditingController()),
-                                    keyboardType: TextInputType.number,
-                                    decoration: const InputDecoration(hintText: 'Qty', isDense: true),
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                      ],
+                              ),
+                          ],
+                        ),
+                ),
+                if (_error != null)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: Text(_error!,
+                        style: AppTextStyles.caption
+                            .copyWith(color: AppColors.error)),
+                  ),
+                if (_historyNote != null)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: Text(_historyNote!,
+                        style: AppTextStyles.caption),
+                  ),
+                if (lastUncertain || _historyNote != null)
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: TextButton.icon(
+                      onPressed: busy ? null : _checkLaundryHistory,
+                      icon: const Icon(Icons.history_rounded, size: 16),
+                      label: const Text('Check laundry history'),
                     ),
-            ),
-            if (_error != null)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 8),
-                child: Text(_error!, style: AppTextStyles.caption.copyWith(color: AppColors.error)),
-              ),
-            SizedBox(
-              width: double.infinity,
-              height: 46,
-              child: ElevatedButton(
-                onPressed: _submitting ? null : _submit,
-                child: _submitting
-                    ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
-                    : Text('Submit Laundry', style: AppTextStyles.buttonLabel.copyWith(color: Colors.white)),
-              ),
-            ),
-          ],
+                  ),
+                SizedBox(
+                  width: double.infinity,
+                  height: 46,
+                  child: ElevatedButton(
+                    onPressed: busy ? null : _submit,
+                    child: _controller.isSubmitting
+                        ? const SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(
+                                strokeWidth: 2, color: Colors.white),
+                          )
+                        : Text('Submit Laundry',
+                            style: AppTextStyles.buttonLabel
+                                .copyWith(color: Colors.white)),
+                  ),
+                ),
+              ],
+            );
+          },
         ),
       ),
     );
   }
+}
+
+enum _UncertainLaundryCreateAction {
+  cancel,
+  check,
+  submitAnyway,
 }
