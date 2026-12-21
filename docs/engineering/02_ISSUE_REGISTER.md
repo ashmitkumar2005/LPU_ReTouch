@@ -1,16 +1,30 @@
 # 02 — Issue Register (verification of prior findings + static diagnostics)
 
-Phase 01 is **read-only** on application code. Nothing in this register was fixed.
+Phase 01 was **read-only** on application code. Nothing in this register was fixed in Phase 01.
 Severity: **S1** critical data/session risk · **S2** high user-visible defect · **S3** medium ·
 **S4** low/housekeeping.
 
 ---
 
+## Phase 02 update — Demo removal and schedule states (2026-12-21)
+
+Finding **A is resolved**. Phase 01 evidence in §1 is historical; current source no longer contains
+`kShowDemoClasses`, `kShowDemoClassCards`, `_demoClasses` or the demo-only `_statusFrom` helper in
+`lib/`. Both screens now distinguish loading, success-with-classes, successful empty, fetch
+failure, partial availability (makeup failure / regular failure with makeups) and refresh failure
+with preserved data. Related issues found and fixed in Phase 02: timetable empty state was not
+vertically scrollable for pull-to-refresh; `ErrorRetryWidget`'s 160 px button row could overflow
+with wide font metrics; `StudentService` silently converted null/non-collection or error-only
+timetable/makeup payloads into successful empty lists (now guarded; `[]` and placeholder-only
+responses remain successful empties). Remaining limitations: wrappers still log/return `null` on
+failure (N-12/G), `forceRefresh` propagation is Phase 03 (B), cached legacy payloads rely on
+parser tolerance until TTL expiry, and no runtime device test was performed in Phase 02.
+
 ## 1. Verification of the 20 audit findings (A–T)
 
 | ID | Finding | Classification | Evidence (current source) | Severity |
 |---|---|---|---|---|
-| A | Production demo timetable flags | **Confirmed** | `lib/screens/timetable_screen.dart:41` `static const bool kShowDemoClasses = true;` used at `:298`; `lib/screens/dashboard_screen.dart:502` `static const bool kShowDemoClassCards = true;` used at `:626` to inject CSE202/205/276/301 sample rows when the day is empty | S2 |
+| A | Production demo timetable flags | **Resolved (Phase 02)** | Phase 01 historical evidence: `timetable_screen.dart:41` `kShowDemoClasses = true` used at `:298`; `dashboard_screen.dart:502` `kShowDemoClassCards = true` used at `:626`. Phase 02 removed both flags, `_demoClasses` lists, demo counts/keys/branches and demo injection; grep under `lib/` finds no demo symbols. | S2 (resolved) |
 | B | `forceRefresh` propagation through Dashboard, TimetableScreen, AuthService, StudentService | **Partially resolved** | `StudentService.fetchTimetableRows/fetchMakeups/fetchAnnouncements/fetchMessages` accept `forceRefresh` (`student_service.dart:159-208,230-244`); `DashboardScreen._load` passes it only to `fetchProfile` (`dashboard_screen.dart:148`) and calls `fetchTimetable()`/`fetchMakeupAdjustments()` without it (`:120-123`); `TimetableScreen._load` only calls `validateSession()` then plain fetches (`timetable_screen.dart:59-79`); `AuthService.fetchTimetable()` (`auth_service.dart:444-451`) and `fetchMakeupAdjustments()` (`:459-467`) expose **no** `forceRefresh` parameter. Pull-to-refresh does **not** bypass the 6 h timetable/makeup cache | S2 |
 | C | Cache expiration deletes stale entries before `getStale()` can read them | **Confirmed** | `cache_service.dart:72-76`: `if (age > ttl) { await invalidate(key); return null; }` deletes data + ts + ttl. `getStale` (`:81-84`) reads `_d.get(key)` which is now null. `AuthService.fetchProfile` calls `get('profile')` then `getStale('profile')` (`auth_service.dart:361-373`), so the stale-while-revalidate branch can never hit after an expired read | S2 |
 | D | Shared automatic retry for GET and POST | **Confirmed** | Both `ApiClient.get` (`api_client.dart:161-188`) and `.post` (`:190-218`) call the same `_execute`, whose `while(true)` retries the request closure for `maxRetries = 2` (`ApiConfig.maxRetries`, `:49`) on timeouts/connectionError/unknown-with-null-status (`:232-247`). Any POST (rectification `student_service.dart:139`, feedback/quiz/RMS/laundry etc.) is retried — duplicate-mutation risk | S1 |

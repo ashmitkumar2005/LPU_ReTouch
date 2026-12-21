@@ -1,7 +1,7 @@
 # PROJECT PROGRESS — LPU ReTouch architectural stabilization (24 phases)
 
-Last updated: **Phase 01 complete (2026-12-21)**.
-Baseline commit: `b79d7ccc8a175350f072e451f02569f6c0c88d88` (branch `main`, tracked tree clean).
+Last updated: **Phase 02 complete (2026-12-21)**.
+Phase 01 baseline commit: `b79d7ccc8a175350f072e451f02569f6c0c88d88` (branch `main`, tracked tree clean at that point).
 Authoritative reference for all future phases: this `docs/engineering/` directory.
 
 **Rule for future agents:** update this file at the end of every phase; preserve existing
@@ -14,10 +14,10 @@ or tests. Make minimal targeted edits consistent with surrounding code. Run `flu
 ## Status checklist
 
 Legend: `[x]` complete · `[~]` in progress · `[ ]` not started · `[!]` blocked.
-Phase 01 is the **only** completed phase. Do not begin Phase 02 without explicit instruction.
+Phases 01 and 02 are complete. Do not begin Phase 03 without explicit instruction.
 
-- [x] **01 Project baseline** — COMPLETE (this phase)
-- [ ] 02 Demo data removal
+- [x] **01 Project baseline** — COMPLETE
+- [x] **02 Demo data removal** — COMPLETE (this phase)
 - [ ] 03 Manual refresh repair
 - [ ] 04 Cache lifecycle repair
 - [ ] 05 HTTP retry safety
@@ -119,18 +119,82 @@ repo at `/tmp/opencode/phase01_baseline.txt`.
 
 ---
 
-## Phase 02 — Demo data removal (NOT STARTED)
+## Phase 02 — Demo data removal and correct schedule states (COMPLETE)
 
-- **Goal:** remove production demo timetable flags (`kShowDemoClasses`,
-  `kShowDemoClassCards`) and sample rows so real/empty states show.
-- **Known locations:** `lib/screens/timetable_screen.dart:39-48,298` (demo list/CSE rows);
-  `lib/screens/dashboard_screen.dart:499-553,626` (`_demoClasses`, CSE202/205/276 rows).
-- **Remaining from baseline:** both flags are currently `true` (finding A).
-- **Tests to add:** empty schedule renders "No classes today"/"Timetable unavailable", not demo
-  rows; dashboard+timetable empty states; golden/update only if visuals intentionally change
-  (`class_card_preview`/`quick_access_preview` must not change without cause).
-- **Acceptance:** `rg kShowDemo` returns nothing; analyzer/test baseline stays green.
-- **Rollback:** baseline commit + tests.
+**Scope executed:** removed production demo timetable fallbacks, added explicit empty/error/partial/
+refresh-failure state handling in Dashboard and Timetable, preserved real timetable + makeup
+parsing, and added isolated widget regression coverage. No dependency, navigation, cache, auth
+lifecycle, HTTP retry, design-token or golden changes.
+
+**Deliverables / changes:**
+- `AGENTS.md` (repo root): persistent project instructions (identity, startup, engineering,
+  design, performance, privacy, verification, version-control rules).
+- `lib/screens/dashboard_screen.dart`: removed `kShowDemoClassCards`, `_demoClasses`,
+  `_statusFrom` and demo injection/status branches. Added optional test injection for
+  `AuthService`/`NotificationService`, refresh/partial flags and `ScheduleNotice` messages.
+  Keeps last valid schedule on failed refresh; makeup failures no longer silently look complete.
+- `lib/screens/timetable_screen.dart`: removed `kShowDemoClasses`, `_demoClasses`, demo counts,
+  demo keys/branches and obsolete comments. Distinguishes successful empty (`[]`), failure
+  (`null`), refresh failure with existing data, makeup-failure partial data and
+  regular-failure-with-makeup data. Empty/unavailable states are scrollable so pull-to-refresh
+  works; unavailable state uses `ErrorRetryWidget` with title "Timetable unavailable". Added
+  optional `AuthService` test injection.
+- `lib/widgets/schedule_notice.dart` (new): unobtrusive inline partial/refresh failure notice
+  using existing design tokens.
+- `lib/widgets/error_retry_widget.dart`: optional `title` (default unchanged
+  "Something went wrong"); button label made flexible to prevent narrow-width overflow.
+- `lib/services/student_service.dart`: minimal timetable/makeup guards so `null`/non-collection
+  payloads and error-only rows throw instead of silently becoming successful empty lists;
+  legitimate empty `[]` and placeholder-only rows remain successful empties.
+- `test/schedule_states_test.dart` (new): 22 synthetic widget tests covering scenarios 01–17.
+
+**State behaviour after Phase 02:**
+- Loading: skeleton only, no synthetic classes, no premature empty flash.
+- Success with classes: real classes render with existing `TimetableClassCard`; multiple same-code
+  lectures, makeup pills and genuine Saturday/Sunday classes preserved.
+- Success empty: Dashboard "No classes today" / "Your schedule is clear for today."; Timetable
+  "No classes scheduled for [selected day]"; both keep pull-to-refresh.
+- Failure with no data: Dashboard "Timetable unavailable" / "Pull down to refresh and try again.";
+  Timetable unavailable `ErrorRetryWidget` with same title/subtitle and Try Again, plus pull.
+- Partial: makeup failure after regular success shows notice while keeping classes/empty state;
+  regular failure with valid makeups preserves dated makeup classes and shows incomplete notice.
+- Refresh failure with existing data: previous valid schedule stays visible with non-blocking
+  `ScheduleNotice` (no clearing, no demo substitution).
+
+**Results:**
+- `flutter test`: **103 passed / 0 failed / 0 skipped** (was 81 passed; +22 new widget tests,
+  13 test files). Existing golden tests passed unchanged (`class_card_preview.png`,
+  `quick_access_preview.png` not regenerated).
+- `flutter analyze`: **0 errors, 25 warnings, 324 info (349)** — identical to Phase 01 baseline;
+  0 new warnings/errors, 0 new info after final cleanup.
+- Demo search under `lib/`: `kShowDemoClasses`, `kShowDemoClassCards`, `_demoClasses` and
+  `_statusFrom` absent. Historical audit references in `docs/engineering/` and `README.md`
+  preserved.
+- Runtime device verification: **not performed** in this phase (no device interaction; widget
+  tests cover the affected screens with synthetic fixtures).
+
+**Files changed (tracked):** `lib/screens/dashboard_screen.dart`,
+`lib/screens/timetable_screen.dart`, `lib/services/student_service.dart`,
+`lib/widgets/error_retry_widget.dart`.
+**Files created:** `AGENTS.md`, `lib/widgets/schedule_notice.dart`,
+`test/schedule_states_test.dart`.
+
+**Remaining limitations / follow-ups:**
+- `AuthService.fetchTimetable` / `fetchMakeupAdjustments` still collapse caught failures to
+  `null` with `print` logs (existing N-12/G); screens now treat `null` vs `[]` distinctly.
+- `forceRefresh` still does not propagate through timetable/makeup wrappers (finding B, Phase 03);
+  timetable pull refresh still calls blocking `validateSession()`.
+- Cached timetable/makeup payloads written by older builds are not revalidated beyond existing
+  parser tolerance (6 h TTL; Phase 04 cache lifecycle).
+- No shared repository/state yet; both screens still independently parse/group (Phase 09/10).
+- Partial notices are inline text banners; no retry-specific network transport tests yet.
+
+**Rollback:** revert the Phase 02 changes to the four tracked files above and delete the three
+new files (`AGENTS.md`, `lib/widgets/schedule_notice.dart`, `test/schedule_states_test.dart`);
+the application returns to `ac28573` / source baseline `b79d7cc` behaviour with demo flags on.
+No commit or push was performed.
+
+---
 
 ## Phase 03 — Manual refresh repair (NOT STARTED)
 
@@ -409,10 +473,11 @@ repo at `/tmp/opencode/phase01_baseline.txt`.
 ## Handoff protocol for next agent
 
 1. Read `docs/engineering/00_PROJECT_BASELINE.md`, `02_ISSUE_REGISTER.md`, and this file.
-2. Verify git state: `git status --porcelain`; expect baseline commit `b79d7cc…` plus these docs.
-   Do not commit/push unless asked; do not reset/clean.
-3. Re-run `flutter analyze` and `flutter test` before changes and record counts (0 errors /
-   25 warnings / 324 info; 81 pass).
+2. Verify git state: `git status --porcelain`. At Phase 02 completion HEAD is `ac28573…` (docs
+   commit on top of source baseline `b79d7cc…`) with the uncommitted Phase 02 changes listed
+   above. Do not commit/push unless asked; do not reset/clean.
+3. Re-run `flutter analyze` and `flutter test` before changes and record counts (current
+   baseline: 0 errors / 25 warnings / 324 info; 103 pass).
 4. Execute only the next explicitly approved phase; keep changes minimal; add tests in the same
    phase for the matrix in `04_TEST_BASELINE.md`; update `PROJECT_PROGRESS.md` and relevant docs.
 5. If device measurements are needed, ensure the Xiaomi 23027RAD4I is unlocked and awake; use a

@@ -165,7 +165,14 @@ class StudentService {
       () async {
         final data = await _api.get('/StudentTimeTableForService',
             order: ParamOrder.userIdTokenDeviceId);
-        return asMapList(data);
+        if (data == null || (data is! List && data is! Map)) {
+          throw const ApiException('Unexpected timetable response');
+        }
+        final rows = asMapList(data);
+        if (rows.isNotEmpty && rows.every(isErrorRow)) {
+          throw const ApiException('Timetable request failed');
+        }
+        return rows;
       },
       (rows) => rows,
       forceRefresh: forceRefresh,
@@ -182,7 +189,14 @@ class StudentService {
       () async {
         final data = await _api.get('/GetMakeupandAdjustmentforStudents',
             order: ParamOrder.tokenDeviceIdUserId);
-        return cleanRows(data);
+        if (data == null || (data is! List && data is! Map)) {
+          throw const ApiException('Unexpected make-up response');
+        }
+        final rows = asMapList(data);
+        if (rows.isNotEmpty && rows.every(isErrorRow)) {
+          throw const ApiException('Make-up request failed');
+        }
+        return rows.where((r) => !isErrorRow(r)).toList();
       },
       (rows) => rows.map(MakeupClass.fromJson).toList(),
       forceRefresh: forceRefresh,

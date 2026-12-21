@@ -6,12 +6,14 @@ class ErrorRetryWidget extends StatelessWidget {
   final String message;
   final VoidCallback onRetry;
   final IconData icon;
+  final String title;
 
   const ErrorRetryWidget({
     super.key,
     required this.message,
     required this.onRetry,
     this.icon = Icons.error_outline_rounded,
+    this.title = 'Something went wrong',
   });
 
   static String friendlyMessage(String error) {
@@ -60,7 +62,7 @@ class ErrorRetryWidget extends StatelessWidget {
             ),
             const SizedBox(height: 24),
             Text(
-              'Something went wrong',
+              title,
               style: AppTextStyles.title2.copyWith(fontSize: 22),
               textAlign: TextAlign.center,
             ),
@@ -92,11 +94,15 @@ class ErrorRetryWidget extends StatelessWidget {
                   children: [
                     const Icon(Icons.refresh_rounded, size: 20),
                     const SizedBox(width: 8),
-                    const Text(
-                      'Try Again',
-                      style: TextStyle(
-                        fontWeight: FontWeight.w700,
-                        fontSize: 15,
+                    const Flexible(
+                      child: Text(
+                        'Try Again',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontWeight: FontWeight.w700,
+                          fontSize: 15,
+                        ),
                       ),
                     ),
                   ],

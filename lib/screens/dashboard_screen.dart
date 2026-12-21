@@ -13,6 +13,7 @@ import '../widgets/app_card.dart';
 import '../widgets/animated_list_item.dart';
 import '../widgets/timetable_class_card.dart';
 import '../widgets/neumorphic_surface.dart';
+import '../widgets/schedule_notice.dart';
 import '../utils/timetable_parser.dart';
 import '../utils/menu_router.dart';
 import '../widgets/error_retry_widget.dart';
@@ -69,26 +70,37 @@ const Map<String, IconData> _menuIcons = {
 };
 
 class DashboardScreen extends StatefulWidget {
-  const DashboardScreen({super.key});
+  final AuthService? authService;
+  final NotificationService? notificationService;
+
+  const DashboardScreen({
+    super.key,
+    this.authService,
+    this.notificationService,
+  });
 
   @override
   State<DashboardScreen> createState() => _DashboardScreenState();
 }
 
 class _DashboardScreenState extends State<DashboardScreen> {
-  final _authService = AuthService();
+  late final AuthService _authService;
+  late final NotificationService _notificationService;
   final _quickAccessService = QuickAccessService();
-  final _notificationService = NotificationService();
   Map<String, dynamic>? _user;
   List<dynamic> _menus = [];
   List<dynamic>? _timetable;
   List<dynamic> _makeups = [];
   bool _loading = true;
+  bool _makeupUnavailable = false;
+  bool _refreshFailed = false;
   String? _error;
 
   @override
   void initState() {
     super.initState();
+    _authService = widget.authService ?? AuthService();
+    _notificationService = widget.notificationService ?? NotificationService();
     _notificationService.init();
     // Defer heavy work until AFTER the route entry animation completes.
     // During the 300ms transition only the skeleton is shown — lightweight.
@@ -102,16 +114,23 @@ class _DashboardScreenState extends State<DashboardScreen> {
   }
 
   Future<void> _load({bool forceRefresh = false}) async {
+    final hadScheduleData = _timetable != null;
     try {
-      if (mounted) setState(() { _loading = true; _error = null; });
+      if (mounted) {
+        setState(() {
+          if (!hadScheduleData) _loading = true;
+          _error = null;
+          _refreshFailed = false;
+        });
+      }
       // All four sources are independent — fetch concurrently instead of
       // serially (was 4 sequential round trips before first paint).
-      Future<List<dynamic>> safeMakeups() async {
+      Future<List<dynamic>?> safeMakeups() async {
         try {
-          return await _authService.fetchMakeupAdjustments() ?? [];
+          return await _authService.fetchMakeupAdjustments();
         } catch (e) {
           print('[DASHBOARD] Makeup fetch failed: $e');
-          return <dynamic>[];
+          return null;
         }
       }
 
@@ -124,26 +143,39 @@ class _DashboardScreenState extends State<DashboardScreen> {
       final user = results[0] as Map<String, dynamic>?;
       final menus = (results[1] as List<dynamic>?) ?? const <dynamic>[];
       final timetable = results[2] as List<dynamic>?;
-      final makeups = (results[3] as List<dynamic>?) ?? const <dynamic>[];
+      final makeups = results[3] as List<dynamic>?;
       if (mounted) {
         setState(() {
           _user = user;
           // UMS MenuList + app built-in entries (Phase B–E screens), deduped.
           _menus = MenuRouter.catalog(menus);
-          _timetable = timetable;
-          _makeups = makeups;
+          if (timetable != null) {
+            _timetable = timetable;
+          } else if (_timetable != null) {
+            // Preserve the last valid schedule when a refresh fails.
+            _refreshFailed = true;
+          }
+          if (makeups != null) {
+            _makeups = makeups;
+            _makeupUnavailable = false;
+          } else {
+            _makeupUnavailable = true;
+          }
           _loading = false;
         });
       }
     } catch (e) {
       if (mounted) {
         setState(() {
-          _error = e.toString();
+          if (_timetable != null) {
+            _refreshFailed = true;
+          } else {
+            _error = e.toString();
+          }
           _loading = false;
         });
       }
     }
-    // Background profile refresh ...
     // Background profile refresh
     _authService.fetchProfile(forceRefresh: forceRefresh).then((_) async {
       final refreshed = await _authService.getUser();
@@ -495,62 +527,6 @@ class _DashboardScreenState extends State<DashboardScreen> {
     );
   }
 
-  // ─── DEMO PREVIEW ────────────────────────────────────────────────────────
-  //  Temporary: flip kShowDemoClassCards to false (or delete this block) to go
-  //  back to real data. Renders the *actual* card widgets with sample values so
-  //  the design can be reviewed when the day has no classes.
-  static const bool kShowDemoClassCards = true;
-
-  static const List<Map<String, String>> _demoClasses = [
-    {
-      'code': 'CSE202',
-      'type': 'CR',
-      'group': '1',
-      'room': '26-505',
-      'time': '09:00 AM - 10:00 AM',
-      'status': 'present',
-    },
-    {
-      'code': 'CSE205',
-      'type': 'CR1',
-      'group': '2',
-      'room': '34-602',
-      'time': '11:00 AM - 12:00 PM',
-      'status': 'absent',
-    },
-    {
-      'code': 'CSE276',
-      'type': 'CR',
-      'group': '1',
-      'room': '26-505',
-      'time': '02:00 PM - 03:00 PM',
-      'status': 'notMarked',
-    },
-    {
-      'code': 'CSE301',
-      'type': 'CR',
-      'group': '3',
-      'room': '34-604',
-      'time': '03:00 PM - 04:00 PM',
-      'status': 'upcoming',
-    },
-  ];
-
-  static ClassAttendanceStatus? _statusFrom(String? raw) {
-    switch (raw) {
-      case 'present':
-        return ClassAttendanceStatus.present;
-      case 'absent':
-        return ClassAttendanceStatus.absent;
-      case 'notMarked':
-        return ClassAttendanceStatus.notMarked;
-      case 'upcoming':
-        return ClassAttendanceStatus.upcoming;
-      default:
-        return null;
-    }
-  }
-
   // ─── Timetable Layout (Neumorphic Soft UI Grid) ─────────────────────────
   Widget _buildTimetable() {
     final now = DateTime.now();
@@ -609,10 +585,11 @@ class _DashboardScreenState extends State<DashboardScreen> {
     // Note: there is deliberately NO weekend special-case here. LPU schedules
     // Saturday and even Sunday sessions, so a weekend date is not proof of a
     // free day. This copy is shown only when the day has literally zero classes.
+    final bool timetableUnavailable = _timetable == null;
     final IconData emptyIcon;
     final String emptyTitle;
     final String emptySubtitle;
-    if (_timetable == null) {
+    if (timetableUnavailable) {
       emptyIcon = Icons.cloud_off_rounded;
       emptyTitle = 'Timetable unavailable';
       emptySubtitle = 'Pull down to refresh and try again.';
@@ -620,11 +597,6 @@ class _DashboardScreenState extends State<DashboardScreen> {
       emptyIcon = Icons.event_available_rounded;
       emptyTitle = 'No classes today';
       emptySubtitle = 'Your schedule is clear for today.';
-    }
-
-    // Demo preview: only fills in when there is genuinely nothing to show.
-    if (kShowDemoClassCards && todaysTimetable.isEmpty) {
-      todaysTimetable.addAll(_demoClasses);
     }
 
     return Padding(
@@ -643,6 +615,26 @@ class _DashboardScreenState extends State<DashboardScreen> {
             ),
           ),
           const SizedBox(height: AppSpacing.lg),
+          if (_refreshFailed) ...[
+            const ScheduleNotice(
+              message: ScheduleNotice.refreshFailedMessage,
+              icon: Icons.sync_problem_rounded,
+            ),
+            const SizedBox(height: AppSpacing.sm),
+          ],
+          if (timetableUnavailable && todaysTimetable.isNotEmpty) ...[
+            const ScheduleNotice(
+              message: ScheduleNotice.timetableUnavailableMessage,
+              icon: Icons.event_busy_rounded,
+            ),
+            const SizedBox(height: AppSpacing.sm),
+          ],
+          if (_makeupUnavailable && !timetableUnavailable) ...[
+            const ScheduleNotice(
+              message: ScheduleNotice.makeupUnavailableMessage,
+            ),
+            const SizedBox(height: AppSpacing.sm),
+          ],
           if (todaysTimetable.isEmpty)
             _EmptyTimetableCard(
               icon: emptyIcon,
@@ -668,7 +660,6 @@ class _DashboardScreenState extends State<DashboardScreen> {
                   code: t['code'] ?? '',
                   room: t['room'] ?? 'Room',
                   time: (t['time'] ?? '').isEmpty ? '—' : t['time']!,
-                  status: _statusFrom(t['status']),
                   isMakeup: isMakeup,
                   makeupDate: isMakeup ? t['date'] : null,
                 );

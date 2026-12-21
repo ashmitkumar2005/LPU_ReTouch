@@ -9,22 +9,28 @@ import '../widgets/animated_list_item.dart';
 import '../widgets/shimmer_loading.dart';
 import '../widgets/error_retry_widget.dart';
 import '../widgets/neumorphic_surface.dart';
+import '../widgets/schedule_notice.dart';
 import '../widgets/timetable_class_card.dart';
 import '../utils/timetable_parser.dart';
 import '../main.dart';
 
 class TimetableScreen extends StatefulWidget {
-  const TimetableScreen({super.key});
+  final AuthService? authService;
+
+  const TimetableScreen({super.key, this.authService});
 
   @override
   State<TimetableScreen> createState() => _TimetableScreenState();
 }
 
 class _TimetableScreenState extends State<TimetableScreen> {
-  final _authService = AuthService();
+  late final AuthService _authService;
   List<dynamic>? _timetable;
   List<dynamic> _makeups = [];
   bool _loading = true;
+  bool _timetableUnavailable = false;
+  bool _makeupUnavailable = false;
+  bool _refreshFailed = false;
   int _selectedDayIndex = 0;
   String? _error;
 
@@ -36,20 +42,10 @@ class _TimetableScreenState extends State<TimetableScreen> {
     "MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"
   ];
 
-  // ─── DEMO PREVIEW ────────────────────────────────────────────────────────
-  // Temporary: set to false to go back to the real empty state.
-  static const bool kShowDemoClasses = true;
-
-  static const _demoClasses = [
-    ('CSE202', '26-505', '09:00 AM - 10:00 AM', ClassAttendanceStatus.present),
-    ('CSE205', '34-602', '11:00 AM - 12:00 PM', ClassAttendanceStatus.absent),
-    ('CSE276', '26-505', '02:00 PM - 03:00 PM', ClassAttendanceStatus.notMarked),
-    ('CSE301', '34-604', '03:00 PM - 04:00 PM', ClassAttendanceStatus.upcoming),
-  ];
-
   @override
   void initState() {
     super.initState();
+    _authService = widget.authService ?? AuthService();
     // Initialize to current day (1=Mon, ..., 7=Sun)
     final now = DateTime.now();
     _selectedDayIndex = now.weekday - 1;
@@ -57,19 +53,26 @@ class _TimetableScreenState extends State<TimetableScreen> {
   }
 
   Future<void> _load({bool forceRefresh = false}) async {
+    final hadScheduleData = _timetable != null;
     try {
-      if (mounted) setState(() { _loading = true; _error = null; });
+      if (mounted) {
+        setState(() {
+          if (!hadScheduleData) _loading = true;
+          _error = null;
+          _refreshFailed = false;
+        });
+      }
       // If we are forcing refresh, we should also validate the session
       if (forceRefresh) {
         await _authService.validateSession();
       }
       // Timetable + makeup fetches are independent — run concurrently.
-      Future<List<dynamic>> safeMakeups() async {
+      Future<List<dynamic>?> safeMakeups() async {
         try {
-          return await _authService.fetchMakeupAdjustments() ?? [];
+          return await _authService.fetchMakeupAdjustments();
         } catch (e) {
           print('[TIMETABLE_SCREEN] Makeup fetch failed: $e');
-          return <dynamic>[];
+          return null;
         }
       }
 
@@ -78,18 +81,34 @@ class _TimetableScreenState extends State<TimetableScreen> {
         safeMakeups(),
       ]);
       final timetable = ttResults[0] as List<dynamic>?;
-      final makeups = (ttResults[1] as List<dynamic>?) ?? const <dynamic>[];
-      if (mounted) {
-        setState(() {
+      final makeups = ttResults[1] as List<dynamic>?;
+      if (!mounted) return;
+      setState(() {
+        if (timetable != null) {
           _timetable = timetable;
+          _timetableUnavailable = false;
+        } else if (_timetable != null) {
+          // Preserve the last valid schedule when a refresh fails.
+          _refreshFailed = true;
+        } else {
+          _timetableUnavailable = true;
+        }
+        if (makeups != null) {
           _makeups = makeups;
-          _loading = false;
-        });
-      }
+          _makeupUnavailable = false;
+        } else {
+          _makeupUnavailable = true;
+        }
+        _loading = false;
+      });
     } catch (e) {
       if (mounted) {
         setState(() {
-          _error = e.toString();
+          if (_timetable != null) {
+            _refreshFailed = true;
+          } else {
+            _error = e.toString();
+          }
           _loading = false;
         });
       }
@@ -259,11 +278,161 @@ class _TimetableScreenState extends State<TimetableScreen> {
     );
   }
 
+  Widget _emptyStateBody(String selectedDay, bool isDark) {
+    return SingleChildScrollView(
+      physics: const AlwaysScrollableScrollPhysics(
+        parent: BouncingScrollPhysics(),
+      ),
+      padding: const EdgeInsets.fromLTRB(
+        AppSpacing.screenH,
+        40,
+        AppSpacing.screenH,
+        0,
+      ),
+      child: AnimatedListItem(
+        index: 0,
+        child: NeumorphicSurface(
+          padding: const EdgeInsets.all(AppSpacing.xxl),
+          lighting: isDark
+              ? NeumorphicLighting.appDark
+              : NeumorphicLighting.appLight,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 56,
+                height: 56,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: AppColors.brandOrangeGlow.withValues(alpha: 0.12),
+                ),
+                child: Icon(
+                  Icons.event_available_outlined,
+                  size: 28,
+                  color: AppColors.brandOrangeGlow,
+                ),
+              ),
+              const SizedBox(height: 16),
+              Text(
+                'No classes scheduled for $selectedDay',
+                style: AppTextStyles.body
+                    .copyWith(color: AppColors.textTertiary),
+                textAlign: TextAlign.center,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _unavailableStateBody() {
+    return ListView(
+      physics: const AlwaysScrollableScrollPhysics(
+        parent: BouncingScrollPhysics(),
+      ),
+      padding: const EdgeInsets.symmetric(vertical: 40),
+      children: [
+        ErrorRetryWidget(
+          title: 'Timetable unavailable',
+          message: 'Pull down to refresh and try again.',
+          icon: Icons.cloud_off_rounded,
+          onRetry: _load,
+        ),
+      ],
+    );
+  }
+
+  Widget _buildScheduleBody({
+    required List<Map<String, String>> classes,
+    required String selectedDay,
+    required bool isDark,
+    required bool fullUnavailable,
+  }) {
+    return Column(
+      children: [
+        if (!fullUnavailable) ...[
+          if (_refreshFailed)
+            const Padding(
+              padding: EdgeInsets.fromLTRB(
+                AppSpacing.screenH,
+                0,
+                AppSpacing.screenH,
+                AppSpacing.sm,
+              ),
+              child: ScheduleNotice(
+                message: ScheduleNotice.refreshFailedMessage,
+                icon: Icons.sync_problem_rounded,
+              ),
+            ),
+          if (_timetableUnavailable)
+            const Padding(
+              padding: EdgeInsets.fromLTRB(
+                AppSpacing.screenH,
+                0,
+                AppSpacing.screenH,
+                AppSpacing.sm,
+              ),
+              child: ScheduleNotice(
+                message: ScheduleNotice.timetableUnavailableMessage,
+                icon: Icons.event_busy_rounded,
+              ),
+            ),
+          if (_makeupUnavailable)
+            const Padding(
+              padding: EdgeInsets.fromLTRB(
+                AppSpacing.screenH,
+                0,
+                AppSpacing.screenH,
+                AppSpacing.sm,
+              ),
+              child: ScheduleNotice(
+                message: ScheduleNotice.makeupUnavailableMessage,
+              ),
+            ),
+        ],
+        Expanded(
+          child: fullUnavailable
+              ? _unavailableStateBody()
+              : classes.isEmpty
+                  ? _emptyStateBody(selectedDay, isDark)
+                  : GridView.builder(
+                      padding: const EdgeInsets.all(AppSpacing.screenH),
+                      physics: const BouncingScrollPhysics(),
+                      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                        crossAxisCount: 2,
+                        mainAxisSpacing: AppSpacing.xl,
+                        crossAxisSpacing: AppSpacing.xl,
+                        mainAxisExtent: 96,
+                      ),
+                      itemCount: classes.length,
+                      itemBuilder: (context, index) {
+                        final c = classes[index];
+                        final isMakeup = c['status'] == 'makeup';
+                        return AnimatedListItem(
+                          index: index,
+                          key: ValueKey('${selectedDay}_$index'),
+                          child: TimetableClassCard(
+                            code: c['code'] ?? '',
+                            room: c['room'] ?? 'Room',
+                            time: (c['time'] ?? '').isEmpty ? '—' : c['time']!,
+                            isMakeup: isMakeup,
+                            makeupDate: isMakeup ? c['date'] : null,
+                          ),
+                        );
+                      },
+                    ),
+        ),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final groupedData = _groupTimetable();
     final selectedDay = _weekDays[_selectedDayIndex];
     final classes = groupedData[selectedDay] ?? [];
+    final fullUnavailable = classes.isEmpty && _timetableUnavailable;
 
     final isDark = Theme.of(context).brightness == Brightness.dark;
 
@@ -295,91 +464,12 @@ class _TimetableScreenState extends State<TimetableScreen> {
                   children: [
                 _buildDaySelector(),
                 Expanded(
-                  child: classes.isEmpty && !kShowDemoClasses 
-                  ? AnimatedListItem(
-                      index: 0,
-                      child: Padding(
-                        padding: const EdgeInsets.fromLTRB(
-                          AppSpacing.screenH,
-                          40,
-                          AppSpacing.screenH,
-                          0,
-                        ),
-                        child: NeumorphicSurface(
-                          padding: const EdgeInsets.all(AppSpacing.xxl),
-                          lighting: isDark
-                              ? NeumorphicLighting.appDark
-                              : NeumorphicLighting.appLight,
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Container(
-                                width: 56,
-                                height: 56,
-                                decoration: BoxDecoration(
-                                  shape: BoxShape.circle,
-                                  color: AppColors.brandOrangeGlow
-                                      .withValues(alpha: 0.12),
-                                ),
-                                child: Icon(
-                                  Icons.event_available_outlined,
-                                  size: 28,
-                                  color: AppColors.brandOrangeGlow,
-                                ),
-                              ),
-                              const SizedBox(height: 16),
-                              Text(
-                                'No classes scheduled for $selectedDay',
-                                style: AppTextStyles.body
-                                    .copyWith(color: AppColors.textTertiary),
-                                textAlign: TextAlign.center,
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    )
-                  : GridView.builder(
-                      padding: const EdgeInsets.all(AppSpacing.screenH),
-                      physics: const BouncingScrollPhysics(),
-                      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                        crossAxisCount: 2,
-                        mainAxisSpacing: AppSpacing.xl,
-                        crossAxisSpacing: AppSpacing.xl,
-                        mainAxisExtent: 96,
-                      ),
-                      itemCount: classes.isEmpty
-                          ? _demoClasses.length
-                          : classes.length,
-                      itemBuilder: (context, index) {
-                        if (classes.isEmpty) {
-                          final d = _demoClasses[index];
-                          return AnimatedListItem(
-                            index: index,
-                            key: ValueKey('${selectedDay}_demo_$index'),
-                            child: TimetableClassCard(
-                              code: d.$1,
-                              room: d.$2,
-                              time: d.$3,
-                              status: d.$4,
-                            ),
-                          );
-                        }
-                        final c = classes[index];
-                        final isMakeup = c['status'] == 'makeup';
-                        return AnimatedListItem(
-                          index: index,
-                          key: ValueKey('${selectedDay}_$index'),
-                          child: TimetableClassCard(
-                            code: c['code'] ?? '',
-                            room: c['room'] ?? 'Room',
-                            time: (c['time'] ?? '').isEmpty ? '—' : c['time']!,
-                            isMakeup: isMakeup,
-                            makeupDate: isMakeup ? c['date'] : null,
-                          ),
-                        );
-                      },
-                    ),
+                  child: _buildScheduleBody(
+                    classes: classes,
+                    selectedDay: selectedDay,
+                    isDark: isDark,
+                    fullUnavailable: fullUnavailable,
+                  ),
                 ),
               ],
             ),
