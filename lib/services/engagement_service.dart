@@ -37,6 +37,7 @@ class EngagementService {
     String? cacheName,
     bool forceRefresh = false,
     Duration ttl = CacheService.generalTTL,
+    RequestPolicy policy = RequestPolicy.noRetry,
   }) async {
     String? key;
     if (cacheName != null) {
@@ -51,6 +52,7 @@ class EngagementService {
       order: ParamOrder.none,
       queryParameters: queryParameters,
       headers: {'Authorization': await _bearer()},
+      policy: policy,
     );
     if (key != null) await _cache.set(key, data, ttl: ttl);
     return data;
@@ -62,6 +64,7 @@ class EngagementService {
       order: ParamOrder.none,
       data: body,
       headers: {'Authorization': await _bearer()},
+      policy: RequestPolicy.mutation,
     );
   }
 
@@ -88,7 +91,9 @@ class EngagementService {
     final rows = await _cachedRows(
       'rms_requests',
       CacheService.generalTTL,
-      () => _api.get('/GetRMSViewResponseForService', order: ParamOrder.userIdTokenDeviceId),
+      () => _api.get('/GetRMSViewResponseForService',
+          order: ParamOrder.userIdTokenDeviceId,
+          policy: RequestPolicy.safeRead),
       forceRefresh: forceRefresh,
     );
     return rows.map(RmsRequest.fromJson).toList();
@@ -99,21 +104,25 @@ class EngagementService {
     return _cachedRows(
       'rms_history',
       CacheService.generalTTL,
-      () => _mobileGet('/api/RMS/GetRMSByUserId'),
+      () => _mobileGet('/api/RMS/GetRMSByUserId',
+          policy: RequestPolicy.safeRead),
       forceRefresh: forceRefresh,
     );
   }
 
   /// `GET /api/RMS/GetRMSHistory?messageId={id}`
   Future<dynamic> fetchRmsHistoryPopup(String messageId) =>
-      _mobileGet('/api/RMS/GetRMSHistory', queryParameters: {'messageId': messageId});
+      _mobileGet('/api/RMS/GetRMSHistory',
+          queryParameters: {'messageId': messageId},
+          policy: RequestPolicy.safeRead);
 
   /// `GET /api/RMSTouch/GetRMSCategories`
   Future<List<Map<String, dynamic>>> fetchRmsCategories({bool forceRefresh = false}) {
     return _cachedRows(
       'rms_categories',
       CacheService.generalTTL,
-      () => _mobileGet('/api/RMSTouch/GetRMSCategories'),
+      () => _mobileGet('/api/RMSTouch/GetRMSCategories',
+          policy: RequestPolicy.safeRead),
       forceRefresh: forceRefresh,
     );
   }
@@ -123,7 +132,9 @@ class EngagementService {
     return _cachedRows(
       'rms_master_categories',
       CacheService.generalTTL,
-      () => _mobileGet('/api/RMSTouch/RMSMasterCategory', queryParameters: {'categorytype': 'S'}),
+      () => _mobileGet('/api/RMSTouch/RMSMasterCategory',
+          queryParameters: {'categorytype': 'S'},
+          policy: RequestPolicy.safeRead),
       forceRefresh: forceRefresh,
     );
   }
@@ -131,20 +142,26 @@ class EngagementService {
   /// `GET /api/RMSTouch/RMSSubCategoryAll?categoryid={id}`
   Future<List<Map<String, dynamic>>> fetchRmsSubCategories(String categoryId) async {
     final data = await _mobileGet('/api/RMSTouch/RMSSubCategoryAll',
-        queryParameters: {'categoryid': categoryId});
+        queryParameters: {'categoryid': categoryId},
+        policy: RequestPolicy.safeRead);
     return CampusService.rowsOf(data);
   }
 
   /// `GET /api/RMSTouch/RMSGetCatSubCat?categoryid={c}&subcategoryid={p}`
   Future<List<Map<String, dynamic>>> fetchRmsCatSubCat(String categoryId, String subCategoryId) async {
     final data = await _mobileGet('/api/RMSTouch/RMSGetCatSubCat',
-        queryParameters: {'categoryid': categoryId, 'subcategoryid': subCategoryId});
+        queryParameters: {
+          'categoryid': categoryId,
+          'subcategoryid': subCategoryId,
+        },
+        policy: RequestPolicy.safeRead);
     return CampusService.rowsOf(data);
   }
 
   /// `GET /api/RMSTouch/RMSGetRooms`
   Future<List<Map<String, dynamic>>> fetchRmsRooms() async {
-    final data = await _mobileGet('/api/RMSTouch/RMSGetRooms');
+    final data = await _mobileGet('/api/RMSTouch/RMSGetRooms',
+        policy: RequestPolicy.safeRead);
     return CampusService.rowsOf(data);
   }
 
@@ -218,7 +235,8 @@ class EngagementService {
 
   /// `GET /api/RMSTouch/LowRatingReasons`
   Future<List<Map<String, dynamic>>> fetchRmsLowRatingReasons() async {
-    final data = await _mobileGet('/api/RMSTouch/LowRatingReasons');
+    final data = await _mobileGet('/api/RMSTouch/LowRatingReasons',
+        policy: RequestPolicy.safeRead);
     return CampusService.rowsOf(data);
   }
 
@@ -229,7 +247,8 @@ class EngagementService {
     final rows = await _cachedRows(
       'teachers_on_leave',
       CacheService.generalTTL,
-      () => _mobileGet('/api/Student/OnLeaveFaculty'),
+      () => _mobileGet('/api/Student/OnLeaveFaculty',
+          policy: RequestPolicy.safeRead),
       forceRefresh: forceRefresh,
     );
     return rows.map(TeacherOnLeave.fromJson).toList();
@@ -242,12 +261,18 @@ class EngagementService {
 
   /// Timings: `/api/OpenMinorEngineeringMinor/EMTimings` or `OMTimings`.
   Future<dynamic> fetchMinorTimings({String area = 'EM', bool forceRefresh = false}) =>
-      _mobileGet(_minorRoot(area), cacheName: 'minor_timings_$area', forceRefresh: forceRefresh);
+      _mobileGet(_minorRoot(area),
+          cacheName: 'minor_timings_$area',
+          forceRefresh: forceRefresh,
+          policy: RequestPolicy.safeRead);
 
   /// `/api/OpenMinorEngineeringMinor/GetEmAreaCount/{EM|OM}`
   Future<dynamic> fetchMinorAreaCount({String area = 'EM', bool forceRefresh = false}) =>
-      _mobileGet('/api/OpenMinorEngineeringMinor/GetEmAreaCount/${area == 'OM' ? 'OM' : 'EM'}',
-          cacheName: 'minor_area_count_$area', forceRefresh: forceRefresh);
+      _mobileGet(
+          '/api/OpenMinorEngineeringMinor/GetEmAreaCount/${area == 'OM' ? 'OM' : 'EM'}',
+          cacheName: 'minor_area_count_$area',
+          forceRefresh: forceRefresh,
+          policy: RequestPolicy.safeRead);
 
   /// `/api/OpenMinorEngineeringMinor/GetEngineeringMinorsPreferenceSelection/{EM|OM}`
   Future<List<MinorPollingArea>> fetchMinorPreferences({
@@ -258,7 +283,8 @@ class EngagementService {
       'minor_prefs_$area',
       CacheService.generalTTL,
       () => _mobileGet(
-          '/api/OpenMinorEngineeringMinor/GetEngineeringMinorsPreferenceSelection/${area == 'OM' ? 'OM' : 'EM'}'),
+          '/api/OpenMinorEngineeringMinor/GetEngineeringMinorsPreferenceSelection/${area == 'OM' ? 'OM' : 'EM'}',
+          policy: RequestPolicy.safeRead),
       forceRefresh: forceRefresh,
     );
     return rows.map(MinorPollingArea.fromJson).toList();
@@ -268,34 +294,45 @@ class EngagementService {
   Future<dynamic> fetchMinorSelected({String area = 'EM', bool forceRefresh = false}) =>
       _mobileGet(
           '/api/OpenMinorEngineeringMinor/GetSelectedEngineeringMinorCourse/${area == 'OM' ? 'OM' : 'EM'}',
-          cacheName: 'minor_selected_$area', forceRefresh: forceRefresh);
+          cacheName: 'minor_selected_$area',
+          forceRefresh: forceRefresh,
+          policy: RequestPolicy.safeRead);
 
   /// `/api/OpenMinorEngineeringMinor/GetEngineeringMinorsDetailInfoOfSeats/{EM|OM}`
   Future<dynamic> fetchMinorSeatInfo({String area = 'EM', bool forceRefresh = false}) =>
       _mobileGet(
           '/api/OpenMinorEngineeringMinor/GetEngineeringMinorsDetailInfoOfSeats/${area == 'OM' ? 'OM' : 'EM'}',
-          cacheName: 'minor_seats_$area', forceRefresh: forceRefresh);
+          cacheName: 'minor_seats_$area',
+          forceRefresh: forceRefresh,
+          policy: RequestPolicy.safeRead);
 
   /// `/api/OpenMinorEngineeringMinor/GetEngineeringMinorsAreaName/{id}`
   Future<dynamic> fetchMinorAreaName(String id) =>
-      _mobileGet('/api/OpenMinorEngineeringMinor/GetEngineeringMinorsAreaName/${Uri.encodeComponent(id)}');
+      _mobileGet(
+          '/api/OpenMinorEngineeringMinor/GetEngineeringMinorsAreaName/${Uri.encodeComponent(id)}',
+          policy: RequestPolicy.safeRead);
 
   /// `/api/OpenMinorEngineeringMinor/LandingPage/{EM|OM}`
   Future<dynamic> fetchMinorLanding({String area = 'EM', bool forceRefresh = false}) =>
-      _mobileGet('/api/OpenMinorEngineeringMinor/LandingPage/${area == 'OM' ? 'OM' : 'EM'}',
-          cacheName: 'minor_landing_$area', forceRefresh: forceRefresh);
+      _mobileGet(
+          '/api/OpenMinorEngineeringMinor/LandingPage/${area == 'OM' ? 'OM' : 'EM'}',
+          cacheName: 'minor_landing_$area',
+          forceRefresh: forceRefresh,
+          policy: RequestPolicy.safeRead);
 
   // ── EduRev ────────────────────────────────────────────────────────────────
 
   Future<List<Map<String, dynamic>>> _edurevList(String cacheName, String path) =>
-      _cachedRows(cacheName, CacheService.generalTTL, () => _mobileGet(path));
+      _cachedRows(cacheName, CacheService.generalTTL,
+          () => _mobileGet(path, policy: RequestPolicy.safeRead));
 
   /// `GET /api/EduRev/EduRevCategories` (POST in official wrapper — see note).
   Future<List<Map<String, dynamic>>> fetchEduRevCategories({bool forceRefresh = false}) {
     return _cachedRows(
       'edurev_categories',
       CacheService.generalTTL,
-      () => _mobileGet('/api/EduRev/Categories'),
+      () => _mobileGet('/api/EduRev/Categories',
+          policy: RequestPolicy.safeRead),
       forceRefresh: forceRefresh,
     );
   }
@@ -303,7 +340,8 @@ class EngagementService {
   /// `GET /api/EduRev/CategoryNotes?CategoryId={id}`
   Future<dynamic> fetchEduRevCategoryNotes(String categoryId) => _mobileGet(
       '/api/EduRev/CategoryNotes',
-      queryParameters: {'CategoryId': categoryId});
+      queryParameters: {'CategoryId': categoryId},
+      policy: RequestPolicy.safeRead);
 
   /// `GET /api/EduRev/EduRevCoreCourses`
   Future<List<Map<String, dynamic>>> fetchEduRevCoreCourses({bool forceRefresh = false}) =>
@@ -319,14 +357,21 @@ class EngagementService {
 
   /// `GET /api/EduRev/GetAppliedData`
   Future<dynamic> fetchEduRevApplied({bool forceRefresh = false}) =>
-      _mobileGet('/api/EduRev/GetAppliedData', cacheName: 'edurev_applied', forceRefresh: forceRefresh);
+      _mobileGet('/api/EduRev/GetAppliedData',
+          cacheName: 'edurev_applied',
+          forceRefresh: forceRefresh,
+          policy: RequestPolicy.safeRead);
 
   /// `GET /api/EduRev/SavedData`
   Future<dynamic> fetchEduRevSaved({bool forceRefresh = false}) =>
-      _mobileGet('/api/EduRev/SavedData', cacheName: 'edurev_saved', forceRefresh: forceRefresh);
+      _mobileGet('/api/EduRev/SavedData',
+          cacheName: 'edurev_saved',
+          forceRefresh: forceRefresh,
+          policy: RequestPolicy.safeRead);
 
   /// `GET /api/EduRev/CartData`
-  Future<dynamic> fetchEduRevCart() => _mobileGet('/api/EduRev/CartData');
+  Future<dynamic> fetchEduRevCart() =>
+      _mobileGet('/api/EduRev/CartData', policy: RequestPolicy.safeRead);
 
   /// `GET /api/EduRev/AchievementTypes`
   Future<List<Map<String, dynamic>>> fetchEduRevAchievementTypes() =>
@@ -334,7 +379,9 @@ class EngagementService {
 
   /// `GET /api/EduRev/Search/{query}`
   Future<List<Map<String, dynamic>>> searchEduRevFaculty(String query) async {
-    final data = await _mobileGet('/api/EduRev/Search/${Uri.encodeComponent(query)}');
+    final data = await _mobileGet(
+        '/api/EduRev/Search/${Uri.encodeComponent(query)}',
+        policy: RequestPolicy.safeRead);
     return CampusService.rowsOf(data);
   }
 
@@ -345,7 +392,8 @@ class EngagementService {
     final rows = await _cachedRows(
       'game_schools',
       CacheService.generalTTL,
-      () => _mobileGet('/api/Gamification/GetSchoolList'),
+      () => _mobileGet('/api/Gamification/GetSchoolList',
+          policy: RequestPolicy.safeRead),
       forceRefresh: forceRefresh,
     );
     return rows.map(GamificationSchool.fromJson).toList();
@@ -354,31 +402,37 @@ class EngagementService {
   /// `GET /api/Gamification/GetGamificationParameterList`
   Future<List<Map<String, dynamic>>> fetchGamificationParameters({bool forceRefresh = false}) =>
       _cachedRows('game_params', CacheService.generalTTL,
-          () => _mobileGet('/api/Gamification/GetGamificationParameterList'),
+          () => _mobileGet('/api/Gamification/GetGamificationParameterList',
+              policy: RequestPolicy.safeRead),
           forceRefresh: forceRefresh);
 
   /// `GET /api/Gamification/GamificationGetMonthYear`
   Future<dynamic> fetchGamificationMonths({bool forceRefresh = false}) =>
       _mobileGet('/api/Gamification/GamificationGetMonthYear',
-          cacheName: 'game_months', forceRefresh: forceRefresh);
+          cacheName: 'game_months',
+          forceRefresh: forceRefresh,
+          policy: RequestPolicy.safeRead);
 
   /// `GET /api/Gamification/GetGamificationLeaderBoard?MonthYear={value}`
   Future<List<Map<String, dynamic>>> fetchGamificationLeaderboard(String monthYear) async {
     final data = await _mobileGet('/api/Gamification/GetGamificationLeaderBoard',
-        queryParameters: {'MonthYear': monthYear});
+        queryParameters: {'MonthYear': monthYear},
+        policy: RequestPolicy.safeRead);
     return CampusService.rowsOf(data);
   }
 
   /// `GET /api/Gamification/GetGamificationSchoolCurrentStatus?SchoolId={id}`
   Future<dynamic> fetchSchoolCurrentStatus(String schoolId) => _mobileGet(
       '/api/Gamification/GetGamificationSchoolCurrentStatus',
-      queryParameters: {'SchoolId': schoolId});
+      queryParameters: {'SchoolId': schoolId},
+      policy: RequestPolicy.safeRead);
 
   /// `GET /api/Gamification/GetGamificationSchoolPointsParameterWise?SchoolId={id}`
   Future<List<Map<String, dynamic>>> fetchSchoolPointsParameterWise(String schoolId) async {
     final data = await _mobileGet(
         '/api/Gamification/GetGamificationSchoolPointsParameterWise',
-        queryParameters: {'SchoolId': schoolId});
+        queryParameters: {'SchoolId': schoolId},
+        policy: RequestPolicy.safeRead);
     return CampusService.rowsOf(data);
   }
 
@@ -386,7 +440,8 @@ class EngagementService {
   Future<List<Map<String, dynamic>>> fetchSchoolPointsDetails(String schoolId) async {
     final data = await _mobileGet(
         '/api/Gamification/GetSchoolPointsDetailsParameterWise',
-        queryParameters: {'SchoolId': schoolId});
+        queryParameters: {'SchoolId': schoolId},
+        policy: RequestPolicy.safeRead);
     return CampusService.rowsOf(data);
   }
 
@@ -395,42 +450,50 @@ class EngagementService {
   /// `GET /api/TenToThrive/GetTenToThriveDialogue`
   Future<List<Map<String, dynamic>>> fetchThriveDialogue({bool forceRefresh = false}) =>
       _cachedRows('thrive_dialogue', CacheService.generalTTL,
-          () => _mobileGet('/api/TenToThrive/GetTenToThriveDialogue'),
+          () => _mobileGet('/api/TenToThrive/GetTenToThriveDialogue',
+              policy: RequestPolicy.safeRead),
           forceRefresh: forceRefresh);
 
   /// `GET /api/TenToThrive/GetTodaysDialogueForStudent`
-  Future<dynamic> fetchThriveTodayStudent({bool forceRefresh = false}) => _mobileGet(
-      '/api/TenToThrive/GetTodaysDialogueForStudent',
-      cacheName: 'thrive_today', forceRefresh: forceRefresh);
+  Future<dynamic> fetchThriveTodayStudent({bool forceRefresh = false}) =>
+      _mobileGet('/api/TenToThrive/GetTodaysDialogueForStudent',
+          cacheName: 'thrive_today',
+          forceRefresh: forceRefresh,
+          policy: RequestPolicy.safeRead);
 
   /// `GET /api/TenToThrive/GetPreviousDialoguesForStudent`
   Future<List<ThriveDialogue>> fetchThrivePreviousStudent({bool forceRefresh = false}) async {
     final rows = await _cachedRows(
       'thrive_previous',
       CacheService.generalTTL,
-      () => _mobileGet('/api/TenToThrive/GetPreviousDialoguesForStudent'),
+      () => _mobileGet('/api/TenToThrive/GetPreviousDialoguesForStudent',
+          policy: RequestPolicy.safeRead),
       forceRefresh: forceRefresh,
     );
     return rows.map(ThriveDialogue.fromJson).toList();
   }
 
   /// `GET /api/TenToThrive/GetDialogueForStudent`
-  Future<dynamic> fetchThriveCurrentStudent({bool forceRefresh = false}) => _mobileGet(
-      '/api/TenToThrive/GetDialogueForStudent',
-      cacheName: 'thrive_current', forceRefresh: forceRefresh);
+  Future<dynamic> fetchThriveCurrentStudent({bool forceRefresh = false}) =>
+      _mobileGet('/api/TenToThrive/GetDialogueForStudent',
+          cacheName: 'thrive_current',
+          forceRefresh: forceRefresh,
+          policy: RequestPolicy.safeRead);
 
   // ── Feedback ──────────────────────────────────────────────────────────────
 
   /// `GET /api/Student/SelectfeedbackCategory`
   Future<List<Map<String, dynamic>>> fetchFeedbackCategories({bool forceRefresh = false}) =>
       _cachedRows('feedback_categories', CacheService.generalTTL,
-          () => _mobileGet('/api/Student/SelectfeedbackCategory'),
+          () => _mobileGet('/api/Student/SelectfeedbackCategory',
+              policy: RequestPolicy.safeRead),
           forceRefresh: forceRefresh);
 
   /// `GET /api/Student/SelectFeedbackQuestions/{categoryId}`
   Future<List<Map<String, dynamic>>> fetchFeedbackQuestions(String categoryId) async {
     final data = await _mobileGet(
-        '/api/Student/SelectFeedbackQuestions/${Uri.encodeComponent(categoryId)}');
+        '/api/Student/SelectFeedbackQuestions/${Uri.encodeComponent(categoryId)}',
+        policy: RequestPolicy.safeRead);
     return CampusService.rowsOf(data);
   }
 
@@ -443,7 +506,8 @@ class EngagementService {
       final hit = await _cache.get(key);
       if (hit != null) return asMap(hit) ?? <String, dynamic>{};
     }
-    final data = await _mobileGet('/api/Student/GetGLFeedbackQues');
+    final data = await _mobileGet('/api/Student/GetGLFeedbackQues',
+        policy: RequestPolicy.safeRead);
     final map = asMap(data) ?? <String, dynamic>{};
     await _cache.set(key, map, ttl: CacheService.generalTTL);
     return map;
@@ -498,7 +562,9 @@ class EngagementService {
       'DeviceId': await _api.deviceId,
     };
     final data = await _api.post('/SaveStudentFeedback',
-        order: ParamOrder.none, data: jsonEncode(body));
+        order: ParamOrder.none,
+        data: jsonEncode(body),
+        policy: RequestPolicy.mutation);
     final root = asMap(data);
     return asInt(root?['ReturnValue']) ?? 0;
   }
@@ -506,7 +572,8 @@ class EngagementService {
   /// `GET /api/LTFeedback/ListQuestions`
   Future<List<Map<String, dynamic>>> fetchLtFeedbackQuestions() =>
       _cachedRows('feedback_lt', CacheService.generalTTL,
-          () => _mobileGet('/api/LTFeedback/ListQuestions'));
+          () => _mobileGet('/api/LTFeedback/ListQuestions',
+              policy: RequestPolicy.safeRead));
 
   /// `GET /GetStudentFeedbackData/{userId}/{token}/{deviceId}` →
   /// `{Questions: [...], Schedule: ...}`.
@@ -516,7 +583,9 @@ class EngagementService {
       final hit = await _cache.get(key);
       if (hit != null) return StudentFeedbackData.fromJson(hit);
     }
-    final data = await _api.get('/GetStudentFeedbackData', order: ParamOrder.userIdTokenDeviceId);
+    final data = await _api.get('/GetStudentFeedbackData',
+        order: ParamOrder.userIdTokenDeviceId,
+        policy: RequestPolicy.safeRead);
     await _cache.set(key, data, ttl: CacheService.generalTTL);
     return StudentFeedbackData.fromJson(data);
   }
@@ -524,7 +593,8 @@ class EngagementService {
   /// `GET /api/Student/GetQuestionCluesByReg`
   Future<List<Map<String, dynamic>>> fetchTdClues({bool forceRefresh = false}) =>
       _cachedRows('td_clues', CacheService.generalTTL,
-          () => _mobileGet('/api/Student/GetQuestionCluesByReg'),
+          () => _mobileGet('/api/Student/GetQuestionCluesByReg',
+              policy: RequestPolicy.safeRead),
           forceRefresh: forceRefresh);
 
   /// `POST /api/Student/SaveTdresult` body `{clueID, answer}` → `{message}`
@@ -573,14 +643,16 @@ class EngagementService {
   /// concernDept, …}]}` (`6502.…js`).
   Future<List<Map<String, dynamic>>> fetchRefFeedbackList({bool forceRefresh = false}) =>
       _cachedRows('ref_feedback_list', CacheService.generalTTL,
-          () => _mobileGet('/api/Student/GetStudentRefDsr'),
+          () => _mobileGet('/api/Student/GetStudentRefDsr',
+              policy: RequestPolicy.safeRead),
           forceRefresh: forceRefresh);
 
   /// `GET /api/Student/GetStudentrefDetailsDsr?RefNo={refNo}` →
   /// `{item1: [{refNo, …}]}`.
   Future<List<Map<String, dynamic>>> fetchRefFeedbackDetails(String refNo) async {
     final data = await _mobileGet('/api/Student/GetStudentrefDetailsDsr',
-        queryParameters: {'RefNo': refNo});
+        queryParameters: {'RefNo': refNo},
+        policy: RequestPolicy.safeRead);
     return CampusService.rowsOf(data);
   }
 
@@ -615,9 +687,11 @@ class EngagementService {
       _cachedRows(
         'basics_topics_$archived',
         CacheService.generalTTL,
-        () => _mobileGet(archived
-            ? '/api/BackToBasics/GetArchievedTopicsListByLoginUser'
-            : '/api/BackToBasics/GetAllTopicsListByLoginUser'),
+        () => _mobileGet(
+            archived
+                ? '/api/BackToBasics/GetArchievedTopicsListByLoginUser'
+                : '/api/BackToBasics/GetAllTopicsListByLoginUser',
+            policy: RequestPolicy.safeRead),
         forceRefresh: forceRefresh,
       );
 
@@ -631,19 +705,23 @@ class EngagementService {
   /// endDateTime, canStart, attemptMessage}]}` (`1838.…js`).
   Future<List<Map<String, dynamic>>> fetchBasicsTests({bool forceRefresh = false}) =>
       _cachedRows('basics_tests', CacheService.generalTTL,
-          () => _mobileGet('/api/BackToBasics/GetBackToBasicsGetTestDtails'),
+          () => _mobileGet('/api/BackToBasics/GetBackToBasicsGetTestDtails',
+              policy: RequestPolicy.safeRead),
           forceRefresh: forceRefresh);
 
   /// `GET /api/BackToBasics/GetBackToBasicsValidateTestKey?TestKey={key}`.
   Future<dynamic> validateBasicsTestKey(String key) => _mobileGet(
-      '/api/BackToBasics/GetBackToBasicsValidateTestKey?TestKey=${Uri.encodeComponent(key)}');
+      '/api/BackToBasics/GetBackToBasicsValidateTestKey?TestKey=${Uri.encodeComponent(key)}',
+      // Side-effecting GET: validates a test key; never retry.
+      policy: RequestPolicy.noRetry);
 
   /// `GET /api/BackToBasics/GetBackToBasicsGetTestQuestions?TestID={id}` →
   /// `{item1: [{questionId, questionDescription, Options / optionsList:
   /// {Options: [{OptionId, OptionDescription}]}}]}` (`4775.…js`).
   Future<List<Map<String, dynamic>>> fetchBasicsTestQuestions(String testId) async {
     final data = await _mobileGet(
-        '/api/BackToBasics/GetBackToBasicsGetTestQuestions?TestID=${Uri.encodeComponent(testId)}');
+        '/api/BackToBasics/GetBackToBasicsGetTestQuestions?TestID=${Uri.encodeComponent(testId)}',
+        policy: RequestPolicy.safeRead);
     return CampusService.rowsOf(data);
   }
 
@@ -673,7 +751,8 @@ class EngagementService {
   /// [{OptionId, OptionDescription}]}}]}` (`2896.…js`).
   Future<List<Map<String, dynamic>>> fetchBasicsTopicQuestions(String topicId) async {
     final data = await _mobileGet(
-        '/api/BackToBasics/GetBackToBasicsTopicQuestions?TopicID=${Uri.encodeComponent(topicId)}');
+        '/api/BackToBasics/GetBackToBasicsTopicQuestions?TopicID=${Uri.encodeComponent(topicId)}',
+        policy: RequestPolicy.safeRead);
     return CampusService.rowsOf(data);
   }
 
@@ -701,14 +780,16 @@ class EngagementService {
   /// → `{summary: {totalAttempted, rightAttempt}}` + extras.
   Future<Map<String, dynamic>> fetchBasicsTopicSummary(String topicId) async {
     final data = await _mobileGet(
-        '/api/BackToBasics/GetBackToBasicsGetTopicQuestionAttemptSummary?TopicID=${Uri.encodeComponent(topicId)}');
+        '/api/BackToBasics/GetBackToBasicsGetTopicQuestionAttemptSummary?TopicID=${Uri.encodeComponent(topicId)}',
+        policy: RequestPolicy.safeRead);
     return asMap(data) ?? <String, dynamic>{};
   }
 
   /// `GET /api/Student/Holidays` → `{item1: [{holiday, holidayDate}]}`.
   Future<List<Map<String, dynamic>>> fetchHolidays({bool forceRefresh = false}) =>
       _cachedRows('holidays', CacheService.generalTTL,
-          () => _mobileGet('/api/Student/Holidays'),
+          () => _mobileGet('/api/Student/Holidays',
+              policy: RequestPolicy.safeRead),
           forceRefresh: forceRefresh);
 
   // ── SDC feedback ──────────────────────────────────────────────────────────
@@ -717,14 +798,16 @@ class EngagementService {
   /// (`3724.…js`).
   Future<List<Map<String, dynamic>>> fetchSdcCourses({bool forceRefresh = false}) =>
       _cachedRows('sdc_courses', CacheService.generalTTL,
-          () => _mobileGet('/api/Student/GetSDCCourses'),
+          () => _mobileGet('/api/Student/GetSDCCourses',
+              policy: RequestPolicy.safeRead),
           forceRefresh: forceRefresh);
 
   /// `GET /api/Student/GetQuestion` → `{item1: [{pid, description}]}`.
   /// Special pids: `1305` (overall outcome select), `100000` (free-text).
   Future<List<Map<String, dynamic>>> fetchSdcQuestions({bool forceRefresh = false}) =>
       _cachedRows('sdc_questions', CacheService.generalTTL,
-          () => _mobileGet('/api/Student/GetQuestion'),
+          () => _mobileGet('/api/Student/GetQuestion',
+              policy: RequestPolicy.safeRead),
           forceRefresh: forceRefresh);
 
   /// `POST /api/Student/SaveSDCFeedBack` body `{CourseCode, ClassDate,

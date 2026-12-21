@@ -1,10 +1,11 @@
 # PROJECT PROGRESS — LPU ReTouch architectural stabilization (24 phases)
 
-Last updated: **Phase 04C cache-correctness hardening complete (automated + physical-device verification, 2026-12-21)**.
+Last updated: **Phase 05A HTTP retry policy complete (automated + physical-device verification, 2026-12-21)**.
 Phase 01 baseline commit: `b79d7ccc8a175350f072e451f02569f6c0c88d88` (branch `main`, tracked tree clean at that point).
 Phase 04A/04B base commit: `cbbb58fa3dcfd09a348618b50a283720a5f60e16`. Phase 04C reviewed base
-commit: `abd38919bf82adaf31b19d20ca9596671d35936b` (latest local commit; Phase 04C changes are
-uncommitted in the working tree on top of it).
+commit: `abd38919bf82adaf31b19d20ca9596671d35936b`; Phase 04C is committed at
+`39d77fe0c4a0f7440a849fdd15a54f9e61d53` (latest local commit). Phase 05A changes are uncommitted
+in the working tree on top of that commit.
 Authoritative reference for all future phases: this `docs/engineering/` directory.
 
 **Rule for future agents:** update this file at the end of every phase; preserve existing
@@ -17,7 +18,15 @@ or tests. Make minimal targeted edits consistent with surrounding code. Run `flu
 ## Status checklist
 
 Legend: `[x]` complete · `[~]` in progress · `[ ]` not started · `[!]` blocked.
-Phases 01–04C are complete. Phase 04C hardened stale-fallback eligibility, separated cache persistence failures from network success, strengthened schedule response validation and verified account/session safety with automated tests plus corrected on-device checks; the predecessor Phase 04B preview checks remain historical and Phase 04C completed its pending corrected sensitive-domain check on the Xiaomi device. Do not begin Phase 05 without explicit instruction.
+Phases 01–04C are complete. Phase 05A made HTTP retries explicit and safe: only verified
+side-effect-free reads may retry transient transport failures, while mutations, authentication
+requests, side-effecting GETs, read-shaped POSTs and unknown operations never retry. Phase 04C
+hardened stale-fallback eligibility, separated cache persistence failures from network success,
+strengthened schedule response validation and verified account/session safety with automated
+tests plus corrected on-device checks; the predecessor Phase 04B preview checks remain historical
+and Phase 04C completed its pending corrected sensitive-domain check on the Xiaomi device. Phase
+05B (UI double-tap prevention) has not started. Do not begin Phase 05B or Phase 06 without
+explicit instruction.
 
 - [x] **01 Project baseline** — COMPLETE
 - [x] **02 Demo data removal** — COMPLETE
@@ -25,7 +34,8 @@ Phases 01–04C are complete. Phase 04C hardened stale-fallback eligibility, sep
 - [x] **04A Cache storage and lifecycle foundation** — COMPLETE (automated + physical-device verification)
 - [x] **04B Stale-data fallback and offline schedule recovery** — COMPLETE (automated + partial physical-device verification historically; corrected pending device check completed in Phase 04C)
 - [x] **04C Cache correctness hardening** — COMPLETE (automated + physical-device verification)
-- [ ] 05 HTTP retry safety
+- [x] **05A HTTP retry policy** — COMPLETE (automated + physical-device verification)
+- [ ] **05B HTTP retry safety follow-up (UI double-tap prevention)** — PENDING
 - [ ] 06 Authentication concurrency
 - [ ] 07 Credential and account isolation
 - [ ] 08 Request deduplication
@@ -758,17 +768,113 @@ unrelated untracked files); no dependency, golden, database schema or cache-reco
 is involved, so existing Phase 04A/04B cache data remains valid and no device cache clear is
 required. Remove the Phase 04C doc sections or revert the docs to their Phase 04B state.
 
-## Phase 05 — HTTP retry safety (NOT STARTED)
+## Phase 05A — HTTP retry policy (COMPLETE; automated + physical-device verification 2026-12-21)
 
-- **Goal:** never automatically retry non-idempotent mutations; make retry policy explicit.
-- **Known locations:** `lib/services/api_client.dart:161-218` (get/post share `_execute`),
-  `:222-264` (retry loop `maxRetries=2`), `:44-50`; all `ApiClient.post` callers
-  (student_service rectification/history, academic quiz submit, fee consent/undertaking,
-  campus save passes/laundry/appointments, engagement feedback/RMS/minor polling/edurov etc.).
-- **Remaining issue:** finding D (S1) — POST retried on timeout/unknown.
-- **Tests:** POST timeout not retried (exactly 1 attempt); GET transient retried up to 2 with
-  backoff; idempotency-key policy if added; 401/expired mapping.
-- **Acceptance:** no duplicate submission possible from retry loop; GET resilience preserved.
+**Scope executed:** fixed finding **D (S1)** — automatic replay of POST/mutation and unclassified
+GET requests. Added an explicit request policy, propagated it through all service call sites,
+hardened transient-failure classification, made backoff cancellation-aware, and reviewed the
+`AuthService` interceptors for replay. No Phase 05B UI double-tap work, Phase 06 auth-concurrency
+redesign, Phase 07 credential isolation, Phase 08 deduplication, repository/queue, dependency,
+UI/theme/navigation or golden change was introduced.
+
+**Implementation changes:**
+- `lib/services/api_client.dart`: added `RequestPolicy { safeRead, authentication, mutation,
+  noRetry }`; `get()` and `post()` default to `noRetry`; `post()` hard-codes
+  `allowAutomaticRetry: false`; `_execute()` receives the explicit policy and only retries when
+  `allowAutomaticRetry && policy == safeRead && transient && attempt < maxRetries`.
+  `_isTransientTransportFailure()` accepts only status-null `connectionTimeout`, `sendTimeout`,
+  `receiveTimeout` and `connectionError`; `DioExceptionType.unknown`, certificates, cancellations,
+  all HTTP statuses (including 5xx) and decode/programming errors never retry. Added optional
+  `CancelToken` support with pre-cancel handling, cancellable backoff and stored-session checks
+  before/after backoff so logout/session invalidation during the request or backoff prevents
+  replay. Preserved `maxRetries = 2`, `retryBackoff = 400 ms` (400 ms/800 ms) and the existing
+  `ApiFailureKind` classification.
+- `lib/services/student_service.dart`, `academic_service.dart`, `fee_service.dart`,
+  `campus_service.dart`, `engagement_service.dart`: `_mobileGet` helpers now default to
+  `noRetry` and take an explicit `policy`; `_mobilePost` passes `mutation`; verified
+  side-effect-free GETs explicitly opt into `safeRead`; all POSTs are classified; read-shaped
+  POSTs `GetMyMessagesHistory` and `GetDEContinueFee` use `noRetry`; side-effecting GETs
+  `GenerateLeaveOTP`, `ValidateLeaveOTP`, `GetDEPaymentLink` and `ValidateTestKey` use `noRetry`.
+  `CampusService.generateLeaveOTP()` is protected (1 attempt only).
+- `lib/services/auth_service.dart`: review confirmed no automatic replay — `onResponse` rejects
+  the original request with a synthetic `badResponse` after silent re-login, and `onError`
+  passes the original 401 through after recovery; neither replays the failed request. Added
+  explanatory comments documenting the invariant and the existing process-wide
+  `_reloginInFlight` limitation (Phase 06 work, not redesigned here).
+- `test/http_retry_policy_test.dart` (new, 51 tests): production-path fake-transport coverage of
+  safe-read retries, mutation safety (timeout/send/connection/unknown/500/401/lost-response/auth
+  refresh), side-effecting GETs and read-shaped POSTs, permanent/special/cancellation/logout
+  failures, Phase 03/04C regressions and real domain mutation call sites.
+
+**Classification summary (full inventory and matrix in `07_HTTP_RETRY_POLICY.md`):**
+- 165 service API call sites audited: **134 safeRead GET**, **25 mutation POST**,
+  **4 side-effecting noRetry GET**, **2 read-shaped noRetry POST**.
+- Max attempts: safe read **3** (1 initial + 2 retries); mutation, auth, side-effecting GET,
+  read-shaped POST and unknown/default operations **1**.
+- Retry eligibility: safe reads only on status-null connection/timeout transport failures.
+  HTTP 400/401/403/404/409/422/500/502/503/504, session expiry/revocation, cancellation,
+  certificate failure, malformed/JSON decode, business rejection, programming exceptions and
+  cache persistence failures never retry. `DioExceptionType.unknown` with null status is not
+  transient.
+- Phase 04C stale fallback remains a separate decision: retry exhaustion can still serve eligible
+  retained schedule data on connection/timeout; HTTP 5xx is not retried but can still serve stale
+  schedule data; auth/cancellation/decode/validation failures never fall back.
+
+**Automated verification:**
+- Baseline before Phase 05A: `flutter test` **235 passed / 0 failed / 0 skipped**, 18 files;
+  `flutter analyze` **0 errors / 25 warnings / 323 info = 348**.
+- After Phase 05A: `flutter test` **286 passed / 0 failed / 0 skipped**, **19 files** (+51 new
+  tests); targeted retry/cache suites **149 passed**; both goldens pass unchanged.
+- `flutter analyze` after Phase 05A: **0 errors / 25 warnings / 323 info = 348** — unchanged; no
+  new warnings or errors.
+
+**Physical-device verification — COMPLETE (2026-12-21):** On the connected Xiaomi `23027RAD4I`
+(Android 15 / API 35, serial `ca4e432b`, 1080×2400), an isolated temporary preview copy with
+separate applicationId `com.lputouch.lpu_touch_p05a` and label `LPU P05A Preview` used the real
+`ApiClient`/`AuthService`/service/`CacheService` path with a fake Dio transport and synthetic
+credentials/responses (no live API, OTP, payment or submission). All 11 checks passed: safe-read
+retry success on attempt 3; safe-read max 3 attempts; mutation connection timeout single-attempt;
+mutation send timeout single-attempt; actual `generateLeaveOTP` single-attempt with matching URL;
+unknown/default policy single-attempt; cancellation during backoff stopped at 1 attempt
+(`cancelled`); logout during backoff stopped at 1 attempt (`unauthorized`, 401); HTTP 500
+single-attempt; read-shaped POST single-attempt; mutation 401 auth recovery without replay. No
+`FATAL EXCEPTION`, `E/flutter` or unhandled Flutter exception appeared in checked logcat. The
+preview package was uninstalled and temporary preview copy/artifacts were removed; the real
+`com.lputouch.lpu_touch` package and its data were untouched. Evidence log:
+`/tmp/opencode/phase05a_device_log.txt`.
+
+**Remaining limitations / deferred work:**
+- Phase 06 auth concurrency/single-flight refresh and deliberate queued replay remain pending;
+  `_reloginInFlight` is still process-wide and the 15 s cooldown can refuse a genuinely new
+  expiry. Auth recovery rejects rather than replays the original request.
+- Phase 05B UI double-tap prevention and caller-level cancellation wiring remain pending.
+- No idempotency keys, request queues, repositories or global deduplication were added
+  (Phases 08/09). Side-effect classification is based on the documented API inventory and
+  call-site semantics, not live production probing.
+- HTTP 5xx is not retried by the HTTP layer (Phase 04C stale schedule fallback is separate).
+- `DioExceptionType.unknown` and certificate failures are not retried.
+- Broad legacy `AuthService` wrapper logging/`return null` behavior (N-12/G) and Phase 07
+  account-scoped auth globals are unchanged.
+
+**Files modified (Phase 05A):** `lib/services/api_client.dart`,
+`lib/services/auth_service.dart`, `lib/services/student_service.dart`,
+`lib/services/academic_service.dart`, `lib/services/fee_service.dart`,
+`lib/services/campus_service.dart`, `lib/services/engagement_service.dart`, plus this
+documentation (`PROJECT_PROGRESS.md`, `02_ISSUE_REGISTER.md`, `04_TEST_BASELINE.md`,
+`07_HTTP_RETRY_POLICY.md`). New test: `test/http_retry_policy_test.dart`.
+
+**Rollback:** revert the seven Phase 05A service files to base commit
+`39d77fe0c4a0f7440a849fdd15a54f9e61d53` (preserving unrelated untracked files), delete
+`test/http_retry_policy_test.dart`, remove `07_HTTP_RETRY_POLICY.md` and revert the Phase 05A
+doc sections. No dependency, cache/schema, golden or API-contract change is involved.
+
+## Phase 05B — HTTP retry safety follow-up (NOT STARTED)
+
+- **Status:** pending explicit instruction; Phase 05A is complete and no Phase 05B work was
+  started.
+- **Scope:** UI-level double-tap prevention and any caller-level cancellation/retry UX follow-up
+  for user-initiated mutations/requests. The HTTP retry loop and mutation replay protection from
+  finding D are already addressed in Phase 05A; see `07_HTTP_RETRY_POLICY.md`.
 
 ## Phase 06 — Authentication concurrency (NOT STARTED)
 
@@ -1009,14 +1115,15 @@ required. Remove the Phase 04C doc sections or revert the docs to their Phase 04
 ## Handoff protocol for next agent
 
 1. Read `docs/engineering/00_PROJECT_BASELINE.md`, `02_ISSUE_REGISTER.md`, and this file.
-2. Verify git state: `git status --porcelain`. Phase 04C changes are uncommitted on `main` on top
-   of `abd3891` (reviewed Phase 04A/04B base). Preserve unrelated untracked files; do not
-   reset/clean.
+2. Verify git state: `git status --porcelain`. Phase 05A changes are uncommitted on `main` on top
+   of `39d77fe0c4a0f7440a849fdd15a54f9e61d53` (the Phase 04C commit and reviewed base for Phase
+   05A). Preserve unrelated untracked files; do not reset/clean.
 3. Re-run `flutter analyze` and `flutter test` before changes and record counts (current
-   baseline after Phase 04C: 0 errors / 25 warnings / 323 info = 348; 235 pass across 18 files).
+   baseline after Phase 05A: 0 errors / 25 warnings / 323 info = 348; 286 pass across 19 files).
    Phase 04A physical verification is complete; Phase 04B historical device checks are partial;
    Phase 04C completed the corrected pending expired-announcement/no-fallback and cache-write
-   checks on device. Phase 05 has not started.
+   checks on device. Phase 05A physical verification is complete (see
+   `07_HTTP_RETRY_POLICY.md`). Phase 05B has not started; do not begin it without instruction.
 4. Execute only the next explicitly approved phase; keep changes minimal; add tests in the same
    phase for the matrix in `04_TEST_BASELINE.md`; update `PROJECT_PROGRESS.md` and relevant docs.
 5. If device measurements are needed, ensure the Xiaomi 23027RAD4I is unlocked and awake; use a

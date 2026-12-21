@@ -1,5 +1,69 @@
 # 04 — Test Baseline
 
+## Phase 05A update — HTTP retry policy (2026-12-21; automated and physical verification complete)
+
+Command: `flutter test` (exit 0; all tests pass). `flutter analyze` reports **348 issues**
+(0 errors / 25 warnings / 323 info; unchanged from Phase 04C, no new diagnostics). Added one
+synthetic test file `test/http_retry_policy_test.dart` with **51 new tests** (groups A–E) using
+the real `AuthService`/`ApiClient`/service/`CacheService` path with a fake Dio transport,
+isolated temporary Hive storage and synthetic credentials/rows; no dependency changes, no golden
+regeneration, no live API calls/OTP/payments/submissions or real student data.
+
+| Metric | Phase 01 | Phase 02 | Phase 03 | Phase 04A | Phase 04B | Phase 04C | Phase 05A current |
+|---|---|---|---|---|---|---|---|
+| Total / passed | 81 / 81 | 104 / 104 | 132 / 132 | 177 / 177 | 205 / 205 | 235 / 235 | **286 / 286** |
+| Failed / skipped | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 | **0 / 0** |
+| Test files | 12 | 13 | 15 | 16 | 18 | 18 | **19** |
+| Unit tests | 67 | 67 | 74 | 119 | 135 | 165 | **216** (+51 retry policy) |
+| Widget tests (incl. 2 goldens) | 14 | 37 | 58 | 58 | 70 | 70 | **70** |
+| Analyzer errors / warnings / info | 0 / 25 / 324 | 0 / 25 / 324 | 0 / 25 / 324 | 0 / 25 / 324 | 0 / 25 / 324 | 0 / 25 / 323 = 348 | **0 / 25 / 323 = 348** (unchanged) |
+| Goldens | 2 unchanged | 2 unchanged | 2 unchanged | 2 unchanged | 2 unchanged | 2 unchanged | **2 unchanged, both pass** |
+
+### New Phase 05A coverage (51 tests)
+
+- **A. safe-read retry policy (9):** connection error retries to success on attempt 3;
+  connection/send/receive timeout retries; max 2 retries then stop; first-attempt success;
+  `unknown` null-status not transient; no retry on HTTP 500/502/503/504; no retry on
+  HTTP 400/403/404/409/422; default GET no-retry; `authentication`/`mutation`/`noRetry` GET
+  policies never retry.
+- **B. mutation safety (14):** POST no retry on connection timeout, send timeout, connection
+  error, unknown null-status, HTTP 500, HTTP 401, lost response, HTTP 400/403/404/409/422; POST
+  default no-retry; POST never retried even with `safeRead`; programming exception and business
+  rejection no retry; mutation 401 and session-expired body trigger auth recovery without replay.
+- **C. side-effecting GET / read-shaped POST (6):** actual `generateLeaveOTP`, `validateLeaveOTP`,
+  `fetchContinueFeePaymentLink`, `validateBasicsTestKey`, `GetMyMessagesHistory` POST and
+  `GetDEContinueFee` POST each make 1 attempt on transient failure.
+- **D. permanent/special failures (11):** HTTP 401 on safeRead not retried; session-expired body
+  not retried; `QuitApp` revocation forces logout without retry; certificate failure not retried;
+  malformed non-JSON maps to decode without retry; programming exception and business rejection
+  not retried; cancellation during backoff stops retry and returns cancelled; pre-cancelled
+  request makes 0 attempts; cancelled request never becomes stale fallback; logout during backoff
+  prevents retry.
+- **E. existing behavior and real call-site policy (11):** Phase 03 timetable retry still makes
+  3 attempts; Phase 04C stale fallback on connection failure remains separate (3 attempts) and
+  HTTP 503 remains single-attempt; HTTP 401 never returns stale data; real service safe-read GET
+  retries; real domain mutations (attendance rectification, quiz submission, fee consent,
+  laundry save, RMS create, BackToBasics mark-read) are single-attempt.
+
+Targeted suites run separately, all green: `http_retry_policy_test.dart` 51,
+`production_schedule_cache_test.dart` 7, `offline_schedule_fallback_test.dart` 46,
+`cache_lifecycle_test.dart` 45 (149 total).
+
+Physical-device verification of Phase 05A is **complete** (2026-12-21) on the Xiaomi `23027RAD4I`
+(Android 15/API 35, serial `ca4e432b`) using an isolated preview package
+`com.lputouch.lpu_touch_p05a` (separate applicationId, fake Dio transport, synthetic
+credentials/responses, real `ApiClient`/`AuthService`/services/`CacheService`; no live API, OTP,
+payment or submission). All 11 checks passed: safe-read retry success on attempt 3; safe-read
+max 3 attempts; mutation connection timeout single-attempt; mutation timeout single-attempt; OTP
+generation single-attempt with matching URL; unknown/default policy single-attempt; cancellation
+during backoff 1 attempt cancelled; logout during backoff 1 attempt unauthorized 401; HTTP 500
+single-attempt; read-shaped POST single-attempt; mutation 401 auth recovery without replay. No
+Flutter exceptions/FATAL lines in checked logcat. Preview package uninstalled and artifacts
+removed; real `com.lputouch.lpu_touch` and data untouched. Evidence log:
+`/tmp/opencode/phase05a_device_log.txt`.
+
+---
+
 ## Phase 04C update — Cache correctness hardening (2026-12-21; automated and physical verification complete)
 
 Command: `flutter test` (exit 0; all tests pass). `flutter analyze` reports **348 issues**
@@ -377,7 +441,7 @@ in Phase 01):
 | Cache expiration | none | `get` returns null after TTL; stale entry still retrievable via `getStale` (contract of C); `isExpired`; `invalidate`/`invalidateAll`; key scoping `u:<id>:` |
 | Manual refresh (`forceRefresh`) | none | pull-to-refresh on Dashboard/Timetable/Attendance bypasses cache, propagates through all AuthService wrappers and service calls, updates UI state |
 | Network failure | none | offline/timeout during launch (`validateSession`), during screen load, during refresh; stale-cache fallback; friendly error messages; retry button |
-| Mutation retry | none | POST endpoints (rectification, feedback, laundry, RMS, fee consent…) are **never** automatically retried after send (or are idempotent) — locks in the Phase 05 fix |
+| Mutation retry | covered (Phase 05A) | POST endpoints (rectification, feedback, laundry, RMS, fee consent…) are **never** automatically retried after send (or are idempotent) — locked in by `test/http_retry_policy_test.dart` (51 tests, groups A–E) |
 | Account switching | none | user A caches profile/QR/bearer/menus, logs out or logs in as B → B never reads A's keys; seen-lists isolated; device id behaviour defined |
 | Timetable rendering | 1 golden card only | full `TimetableScreen` empty/loading/error/data states, day selector, makeup merge into correct weekday, grouping not recomputed per build (perf smoke optional) |
 | Empty schedules | none | dashboard "No classes today" / "Timetable unavailable" states, empty timetable screen, demo flags off → no sample data (Phase 02) |
@@ -391,8 +455,8 @@ in Phase 01):
 ## 4. Test infrastructure notes
 
 - No mocking/fake HTTP package is present in `dev_dependencies` (`flutter_test`, `flutter_lints`
-  only). Phase 05+ will need either a small fake `HttpClientAdapter`/Dio interceptor harness or
-  abstraction seams in `ApiClient`/`AuthService`; plan without adding dependencies if possible.
+  only). Phase 03/04/05A tests use a small fake `HttpClientAdapter`/Dio transport harness with
+  isolated Hive storage; no dependency was added.
 - `widget_test.dart` pumps the full `LpuTouchApp`, which starts `_SplashRouter` →
   `AuthService().validateSession()`; it only checks widget presence. It is not a session/navigation
   test and can pass without any storage/network assertion.

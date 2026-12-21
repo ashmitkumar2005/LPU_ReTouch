@@ -55,6 +55,7 @@ class AcademicService {
     bool forceRefresh = false,
     String? cacheName,
     Duration ttl = CacheService.resultsTTL,
+    RequestPolicy policy = RequestPolicy.noRetry,
   }) async {
     String? key;
     if (cacheName != null) {
@@ -69,6 +70,7 @@ class AcademicService {
       order: ParamOrder.none,
       queryParameters: queryParameters,
       headers: {'Authorization': await _bearer()},
+      policy: policy,
     );
     if (key != null) await _cache.set(key, data, ttl: ttl);
     return data;
@@ -83,7 +85,8 @@ class AcademicService {
       CacheService.resultsTTL,
       () async {
         final data = await _api.get('/StudentResultForService',
-            order: ParamOrder.userIdTokenDeviceId);
+            order: ParamOrder.userIdTokenDeviceId,
+            policy: RequestPolicy.safeRead);
         return cleanRows(data);
       },
       (rows) => rows.map(SemesterResultRow.fromJson).toList(),
@@ -98,7 +101,8 @@ class AcademicService {
       CacheService.resultsTTL,
       () async {
         final data = await _api.get('/StudentResultMarksForService',
-            order: ParamOrder.userIdTokenDeviceId);
+            order: ParamOrder.userIdTokenDeviceId,
+            policy: RequestPolicy.safeRead);
         return cleanRows(data);
       },
       (rows) => rows.map(MarksDetailRow.fromJson).toList(),
@@ -113,7 +117,8 @@ class AcademicService {
       CacheService.resultsTTL,
       () async {
         final data = await _api.get('/StudentReappearResultForService',
-            order: ParamOrder.userIdTokenDeviceId);
+            order: ParamOrder.userIdTokenDeviceId,
+            policy: RequestPolicy.safeRead);
         return cleanRows(data);
       },
       (rows) => rows.map(ReappearResultRow.fromJson).toList(),
@@ -128,7 +133,8 @@ class AcademicService {
       CacheService.resultsTTL,
       () async {
         final data = await _api.get('/GetODLStudentAllMarks',
-            order: ParamOrder.tokenDeviceIdUserId);
+            order: ParamOrder.tokenDeviceIdUserId,
+            policy: RequestPolicy.safeRead);
         return cleanRows(data);
       },
       (rows) => rows.map(OdlMarksRow.fromJson).toList(),
@@ -143,7 +149,8 @@ class AcademicService {
       CacheService.resultsTTL,
       () async {
         final data = await _api.get('/GetStudentAcademicTaskMarks',
-            order: ParamOrder.tokenDeviceIdUserId);
+            order: ParamOrder.tokenDeviceIdUserId,
+            policy: RequestPolicy.safeRead);
         return cleanRows(data);
       },
       (rows) => rows.map(AssignmentMarksRow.fromJson).toList(),
@@ -154,7 +161,9 @@ class AcademicService {
   /// mobileapi `GET /api/Student/GetStudentMarks` → `{item1: [...]}`.
   Future<List<SubjectMarksRow>> fetchStudentMarks({bool forceRefresh = false}) async {
     final data = await _mobileGet('/api/Student/GetStudentMarks',
-        forceRefresh: forceRefresh, cacheName: 'result_student_marks');
+        forceRefresh: forceRefresh,
+        cacheName: 'result_student_marks',
+        policy: RequestPolicy.safeRead);
     final root = asMap(data);
     final rows = asMapList(root?['item1'] ?? data);
     return cleanRows(rows).map(SubjectMarksRow.fromJson).toList();
@@ -164,7 +173,9 @@ class AcademicService {
   /// carrying `failGradeDescription` and `result`).
   Future<List<Map<String, dynamic>>> fetchMobileResult({bool forceRefresh = false}) async {
     final data = await _mobileGet('/api/Student/GetStudentResult',
-        forceRefresh: forceRefresh, cacheName: 'result_mobile');
+        forceRefresh: forceRefresh,
+        cacheName: 'result_mobile',
+        policy: RequestPolicy.safeRead);
     return asMapList(data);
   }
 
@@ -181,7 +192,8 @@ class AcademicService {
       }
     }
     final data = await _api.get('/GetStudentAdmitCard',
-        order: ParamOrder.tokenDeviceIdUserId);
+        order: ParamOrder.tokenDeviceIdUserId,
+        policy: RequestPolicy.safeRead);
     final map = data is List && data.isNotEmpty
         ? asMap(data.first)
         : asMap(data);
@@ -195,7 +207,9 @@ class AcademicService {
   /// mobileapi `GET /api/Student/SeatingPlan` (array).
   Future<List<SeatingPlanRow>> fetchSeatingPlan({bool forceRefresh = false}) async {
     final data = await _mobileGet('/api/Student/SeatingPlan',
-        forceRefresh: forceRefresh, cacheName: 'seating_plan');
+        forceRefresh: forceRefresh,
+        cacheName: 'seating_plan',
+        policy: RequestPolicy.safeRead);
     final root = asMap(data);
     final rows = root != null && root['item1'] is List ? asMapList(root['item1']) : asMapList(data);
     return cleanRows(rows).map(SeatingPlanRow.fromJson).toList();
@@ -204,7 +218,9 @@ class AcademicService {
   /// mobileapi `GET /api/Student/DisplayExamAttendance` → `{item1: [...]}`.
   Future<List<ExamAttendanceRow>> fetchExamAttendance({bool forceRefresh = false}) async {
     final data = await _mobileGet('/api/Student/DisplayExamAttendance',
-        forceRefresh: forceRefresh, cacheName: 'exam_attendance');
+        forceRefresh: forceRefresh,
+        cacheName: 'exam_attendance',
+        policy: RequestPolicy.safeRead);
     final root = asMap(data);
     final rows = asMapList(root?['item1'] ?? data);
     return cleanRows(rows).map(ExamAttendanceRow.fromJson).toList();
@@ -213,7 +229,9 @@ class AcademicService {
   /// mobileapi `GET /api/Student/GetSamplePaper` → `{item1: [...]}`.
   Future<List<SamplePaperRow>> fetchSamplePapers({bool forceRefresh = false}) async {
     final data = await _mobileGet('/api/Student/GetSamplePaper',
-        forceRefresh: forceRefresh, cacheName: 'sample_papers');
+        forceRefresh: forceRefresh,
+        cacheName: 'sample_papers',
+        policy: RequestPolicy.safeRead);
     final root = asMap(data);
     final rows = asMapList(root?['item1'] ?? data);
     return cleanRows(rows).map(SamplePaperRow.fromJson).toList();
@@ -231,7 +249,7 @@ class AcademicService {
         final t = await _api.token;
         final d = await _api.deviceId;
         final data = await _api.get('/GetEventsListingForService/$u/F/$t/$d',
-            order: ParamOrder.none);
+            order: ParamOrder.none, policy: RequestPolicy.safeRead);
         return cleanRows(data);
       },
       (rows) => rows.map(EventItem.fromJson).toList(),
@@ -248,7 +266,8 @@ class AcademicService {
       CacheService.resultsTTL,
       () async {
         final data = await _api.get('/GetQuizCount',
-            order: ParamOrder.tokenDeviceIdUserId);
+            order: ParamOrder.tokenDeviceIdUserId,
+            policy: RequestPolicy.safeRead);
         return cleanRows(data);
       },
       (rows) => rows.map(QuizSubject.fromJson).toList(),
@@ -264,7 +283,8 @@ class AcademicService {
       () async {
         final data = await _api.get('/GetLectureQuizCount',
             order: ParamOrder.tokenDeviceIdUserId,
-            suffix: '/${Uri.encodeComponent(subject)}');
+            suffix: '/${Uri.encodeComponent(subject)}',
+            policy: RequestPolicy.safeRead);
         return cleanRows(data);
       },
       (rows) => rows.map(QuizItem.fromJson).toList(),
@@ -280,7 +300,8 @@ class AcademicService {
       () async {
         final data = await _api.get('/GetQuickQuizCompletedQuizs',
             order: ParamOrder.tokenDeviceIdUserId,
-            suffix: '/${Uri.encodeComponent(subject)}');
+            suffix: '/${Uri.encodeComponent(subject)}',
+            policy: RequestPolicy.safeRead);
         return cleanRows(data);
       },
       (rows) => rows.map(QuizItem.fromJson).toList(),
@@ -295,7 +316,8 @@ class AcademicService {
   }) async {
     final data = await _api.get('/GetQuickQuizQuestions',
         order: ParamOrder.tokenDeviceIdUserId,
-        suffix: '/${Uri.encodeComponent(quizId)}/${Uri.encodeComponent(lectureType)}');
+        suffix: '/${Uri.encodeComponent(quizId)}/${Uri.encodeComponent(lectureType)}',
+        policy: RequestPolicy.safeRead);
     return QuizQuestionData.fromJson(data);
   }
 
@@ -339,7 +361,7 @@ class AcademicService {
       'deviceId': await _api.deviceId,
     };
     final data = await _api.post('/SaveQuickQuizResponse',
-        order: ParamOrder.none, data: body);
+        order: ParamOrder.none, data: body, policy: RequestPolicy.mutation);
     final root = asMap(data);
     final res = asMap(root?['SaveQuickQuizResponseResult']);
     return (
@@ -364,7 +386,7 @@ class AcademicService {
       'deviceId': await _api.deviceId,
     };
     final data = await _api.post('/InsertQuickQuizResponse',
-        order: ParamOrder.none, data: body);
+        order: ParamOrder.none, data: body, policy: RequestPolicy.mutation);
     final root = asMap(data);
     final res = asMap(root?['InsertQuickQuizResponseResult']);
     return (
@@ -384,7 +406,8 @@ class AcademicService {
       CacheService.generalTTL,
       () async {
         final data = await _api.get('/GetExminationTasks',
-            order: ParamOrder.tokenDeviceIdUserId);
+            order: ParamOrder.tokenDeviceIdUserId,
+            policy: RequestPolicy.safeRead);
         return cleanRows(data);
       },
       (rows) => rows,
@@ -399,6 +422,7 @@ class AcademicService {
       '/GetExminationData',
       order: ParamOrder.tokenDeviceIdUserId,
       suffix: '/${Uri.encodeComponent(duty)}',
+      policy: RequestPolicy.safeRead,
     );
     return CampusService.rowsOf(data);
   }
@@ -411,6 +435,7 @@ class AcademicService {
       '/GetScheduleAppointment',
       order: ParamOrder.tokenDeviceIdUserId,
       suffix: '/${Uri.encodeComponent(search)}',
+      policy: RequestPolicy.safeRead,
     );
     return CampusService.rowsOf(data);
   }
@@ -423,7 +448,8 @@ class AcademicService {
       CacheService.generalTTL,
       () async {
         final data = await _api.get('/GetPhoneDirectory',
-            order: ParamOrder.tokenDeviceIdUserId);
+            order: ParamOrder.tokenDeviceIdUserId,
+            policy: RequestPolicy.safeRead);
         return cleanRows(data);
       },
       (rows) => rows,
@@ -461,6 +487,7 @@ class AcademicService {
       forceRefresh: forceRefresh,
       cacheName: 'report_card_$method',
       ttl: CacheService.resultsTTL,
+      policy: RequestPolicy.safeRead,
     );
   }
 }

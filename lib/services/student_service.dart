@@ -213,7 +213,8 @@ class StudentService {
       CacheService.attendanceTTL,
       () async {
         final data = await _api.get('/StudentAttendanceForServiceNew',
-            order: ParamOrder.userIdTokenDeviceId);
+            order: ParamOrder.userIdTokenDeviceId,
+            policy: RequestPolicy.safeRead);
         return cleanRows(data);
       },
       (rows) => rows.map(AttendanceCourse.fromJson).toList(),
@@ -234,6 +235,7 @@ class StudentService {
           '/StudentAttendanceDetailForService',
           order: ParamOrder.userIdTokenDeviceIdCourseCode,
           courseCode: courseCode,
+          policy: RequestPolicy.safeRead,
         );
         return cleanRows(data);
       },
@@ -247,7 +249,8 @@ class StudentService {
   /// `GET /CheckLeaveAuthorityExists/{token}/{deviceId}/{userId}` → bool.
   Future<bool> checkAttendanceRectificationAuthority() async {
     final data = await _api.get('/CheckLeaveAuthorityExists',
-        order: ParamOrder.tokenDeviceIdUserId);
+        order: ParamOrder.tokenDeviceIdUserId,
+        policy: RequestPolicy.safeRead);
     final map = asMap(data);
     if (map == null) return false;
     return asString(map['ReturnValue']).toLowerCase() == 'true';
@@ -256,14 +259,16 @@ class StudentService {
   /// `GET /GetAttendanceRectificationReasons/{token}/{deviceId}/{userId}`.
   Future<List<RectificationReason>> fetchRectificationReasons() async {
     final data = await _api.get('/GetAttendanceRectificationReasons',
-        order: ParamOrder.tokenDeviceIdUserId);
+        order: ParamOrder.tokenDeviceIdUserId,
+        policy: RequestPolicy.safeRead);
     return cleanRows(data).map(RectificationReason.fromJson).toList();
   }
 
   /// `GET /GetMyAttendanceRectificationRequest/{token}/{deviceId}/{userId}`.
   Future<List<RectificationRequest>> fetchRectificationRequests() async {
     final data = await _api.get('/GetMyAttendanceRectificationRequest',
-        order: ParamOrder.tokenDeviceIdUserId);
+        order: ParamOrder.tokenDeviceIdUserId,
+        policy: RequestPolicy.safeRead);
     return cleanRows(data).map(RectificationRequest.fromJson).toList();
   }
 
@@ -292,7 +297,9 @@ class StudentService {
       'TimeOut': outTime,
     };
     final data = await _api.post('/SaveAttendanceRectification',
-        data: jsonEncode(body), order: ParamOrder.none);
+        data: jsonEncode(body),
+        order: ParamOrder.none,
+        policy: RequestPolicy.mutation);
     final root = asMap(data);
     final result = asMap(root?['SaveAttendanceRectificationResult']);
     return asInt(result?['ReturnValue']) ?? 0;
@@ -301,7 +308,8 @@ class StudentService {
   /// `GET /GetCurrentDateTime` → raw `ReturnValue` (server clock used to
   /// anchor rectification dates, matching the official attendance flow).
   Future<String?> fetchServerDateTime() async {
-    final data = await _api.get('/GetCurrentDateTime', order: ParamOrder.none);
+    final data = await _api.get('/GetCurrentDateTime',
+        order: ParamOrder.none, policy: RequestPolicy.safeRead);
     final map = asMap(data);
     return map == null ? null : asString(map['ReturnValue']);
   }
@@ -472,7 +480,8 @@ class StudentService {
       CacheService.timetableTTL,
       () async {
         final data = await _api.get('/StudentTimeTableForService',
-            order: ParamOrder.userIdTokenDeviceId);
+            order: ParamOrder.userIdTokenDeviceId,
+            policy: RequestPolicy.safeRead);
         return _validatedRows(
           data,
           _ScheduleResource.timetable,
@@ -504,7 +513,8 @@ class StudentService {
       CacheService.timetableTTL,
       () async {
         final data = await _api.get('/GetMakeupandAdjustmentforStudents',
-            order: ParamOrder.tokenDeviceIdUserId);
+            order: ParamOrder.tokenDeviceIdUserId,
+            policy: RequestPolicy.safeRead);
         return _validatedRows(data, _ScheduleResource.makeups, 'make-up');
       },
       (rows) => rows
@@ -536,7 +546,9 @@ class StudentService {
       CacheService.announcementsTTL,
       () async {
         final data = await _api.get('/GetAnnouncementsForServiceNew',
-            order: ParamOrder.userIdTokenDeviceId, suffix: '/S');
+            order: ParamOrder.userIdTokenDeviceId,
+            suffix: '/S',
+            policy: RequestPolicy.safeRead);
         return cleanRows(data);
       },
       (rows) => rows.map(Announcement.fromJson).toList(),
@@ -555,6 +567,7 @@ class StudentService {
       order: ParamOrder.none,
       queryParameters: {'AId': aId, 'tbl': tbl},
       headers: {'Authorization': 'Bearer $bearer'},
+      policy: RequestPolicy.safeRead,
     );
     final map = asMap(data);
     return map == null ? null : AnnouncementDetails.fromJson(map);
@@ -571,7 +584,8 @@ class StudentService {
       CacheService.messagesTTL,
       () async {
         final data = await _api.get('/StudentMyMessagesForService',
-            order: ParamOrder.userIdTokenDeviceId);
+            order: ParamOrder.userIdTokenDeviceId,
+            policy: RequestPolicy.safeRead);
         return cleanRows(data);
       },
       (rows) => rows.map(MessageItem.fromJson).toList(),
@@ -594,7 +608,11 @@ class StudentService {
       'Description': description,
     };
     final data = await _api.post('/GetMyMessagesHistory',
-        data: body, order: ParamOrder.none);
+        data: body,
+        order: ParamOrder.none,
+        // POST read-shaped endpoint: kept non-retryable because POSTs are
+        // never replayed automatically.
+        policy: RequestPolicy.noRetry);
     final root = asMap(data);
     if (root == null) return const [];
     final list = asMapList(root['GetMyMessagesHistoryResult']);

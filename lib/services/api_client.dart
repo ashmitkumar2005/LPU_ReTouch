@@ -65,6 +65,25 @@ class ApiConfig {
   static bool isMobileApiHost(String url) => url.contains('mobileapi.lpu.in');
 }
 
+/// Explicit retry classification for an API request.
+///
+/// Only [safeRead] is eligible for the automatic retry loop, and only for
+/// genuine transient transport failures. Mutations, authentication requests
+/// and unknown/unclassified operations never retry.
+enum RequestPolicy {
+  /// Verified side-effect-free read (idempotent GET). Retry eligible.
+  safeRead,
+
+  /// Authentication/session endpoint. Never retried by the API retry loop.
+  authentication,
+
+  /// Non-idempotent mutation (create/update/delete/submit/etc.). Never retried.
+  mutation,
+
+  /// Unknown, unclassified or side-effecting GET. Never retried.
+  noRetry,
+}
+
 /// Origin classification for [ApiException].
 ///
 /// Kept separate from [ApiException.isNetwork] so callers can distinguish
@@ -188,6 +207,8 @@ class ApiClient {
     Map<String, dynamic>? queryParameters,
     Map<String, dynamic>? headers,
     bool checkQuitApp = true,
+    RequestPolicy policy = RequestPolicy.noRetry,
+    CancelToken? cancelToken,
   }) async {
     final url = await buildUrl(endpoint,
         order: order, courseCode: courseCode, suffix: suffix);
@@ -195,6 +216,7 @@ class ApiClient {
       () => _dio.get(
         url,
         queryParameters: queryParameters,
+        cancelToken: cancelToken,
         options: Options(
           headers: {
             ...ApiConfig.jsonHeaders,
@@ -205,6 +227,9 @@ class ApiClient {
           receiveTimeout: ApiConfig.receiveTimeout,
         ),
       ),
+      policy: policy,
+      allowAutomaticRetry: policy == RequestPolicy.safeRead,
+      cancelToken: cancelToken,
       checkQuitApp: checkQuitApp,
     );
   }
@@ -217,6 +242,8 @@ class ApiClient {
     String suffix = '',
     Map<String, dynamic>? headers,
     bool checkQuitApp = true,
+    RequestPolicy policy = RequestPolicy.noRetry,
+    CancelToken? cancelToken,
   }) async {
     final url = await buildUrl(endpoint,
         order: order, courseCode: courseCode, suffix: suffix);
@@ -224,6 +251,7 @@ class ApiClient {
       () => _dio.post(
         url,
         data: data,
+        cancelToken: cancelToken,
         options: Options(
           headers: {
             ...ApiConfig.jsonHeaders,
@@ -235,6 +263,11 @@ class ApiClient {
           sendTimeout: ApiConfig.sendTimeout,
         ),
       ),
+      policy: policy,
+      // POST is never replayed by the retry loop, even if a caller supplies a
+      // retry-eligible policy by mistake.
+      allowAutomaticRetry: false,
+      cancelToken: cancelToken,
       checkQuitApp: checkQuitApp,
     );
   }
@@ -243,6 +276,9 @@ class ApiClient {
 
   Future<dynamic> _execute(
     Future<Response<dynamic>> Function() request, {
+    required RequestPolicy policy,
+    required bool allowAutomaticRetry,
+    CancelToken? cancelToken,
     bool checkQuitApp = true,
   }) async {
     Response<dynamic> response;
@@ -253,19 +289,30 @@ class ApiClient {
         break;
       } on DioException catch (e) {
         final status = e.response?.statusCode;
-        final transient = switch (e.type) {
-          DioExceptionType.connectionTimeout ||
-          DioExceptionType.sendTimeout ||
-          DioExceptionType.receiveTimeout ||
-          DioExceptionType.connectionError ||
-          DioExceptionType.unknown =>
-            status == null,
-          _ => false,
-        };
-        if (transient && attempt < ApiConfig.maxRetries) {
+        final transient = _isTransientTransportFailure(e, status);
+        final retryAllowed = allowAutomaticRetry &&
+            policy == RequestPolicy.safeRead &&
+            transient &&
+            attempt < ApiConfig.maxRetries;
+        if (retryAllowed) {
+          if (cancelToken?.isCancelled == true) {
+            throw _cancelledException(status);
+          }
+          // Logout/forced invalidation during the request clears the stored
+          // session; do not replay a request after that.
+          if (!await _hasStoredSession()) {
+            throw _notLoggedInException();
+          }
           attempt++;
-          await Future<void>.delayed(ApiConfig.retryBackoff * attempt);
+          await _waitBeforeRetry(ApiConfig.retryBackoff * attempt, cancelToken);
+          if (!await _hasStoredSession()) {
+            throw _notLoggedInException();
+          }
           continue;
+        }
+        if (e.type == DioExceptionType.cancel ||
+            cancelToken?.isCancelled == true) {
+          throw _cancelledException(status);
         }
         if (status == 401) {
           throw const ApiException(
@@ -281,14 +328,6 @@ class ApiClient {
             statusCode: status,
             body: e.response?.data,
             failureKind: ApiFailureKind.http,
-          );
-        }
-        if (e.type == DioExceptionType.cancel) {
-          throw ApiException(
-            'Request cancelled',
-            statusCode: status,
-            isNetwork: false,
-            failureKind: ApiFailureKind.cancelled,
           );
         }
         final kind = switch (e.type) {
@@ -324,6 +363,64 @@ class ApiClient {
     if (checkQuitApp) await _checkQuitApp(data);
     return data;
   }
+
+  /// Only genuine transient transport failures with no HTTP status qualify
+  /// for retry. `DioExceptionType.unknown` is deliberately excluded, as are
+  /// bad certificates, cancellations and all HTTP responses (including 5xx).
+  bool _isTransientTransportFailure(DioException e, int? status) {
+    if (status != null) return false;
+    return switch (e.type) {
+      DioExceptionType.connectionTimeout ||
+      DioExceptionType.sendTimeout ||
+      DioExceptionType.receiveTimeout ||
+      DioExceptionType.connectionError =>
+        true,
+      _ => false,
+    };
+  }
+
+  Future<bool> _hasStoredSession() async {
+    final token = await readToken();
+    return token != null && token.isNotEmpty;
+  }
+
+  Future<void> _waitBeforeRetry(
+    Duration delay,
+    CancelToken? cancelToken,
+  ) async {
+    if (cancelToken == null) {
+      await Future<void>.delayed(delay);
+      return;
+    }
+    if (cancelToken.isCancelled) throw _cancelledException(null);
+
+    final completer = Completer<void>();
+    final timer = Timer(delay, () {
+      if (!completer.isCompleted) completer.complete();
+    });
+    cancelToken.whenCancel.then<void>((_) {
+      if (!completer.isCompleted) {
+        timer.cancel();
+        completer.complete();
+      }
+    });
+    await completer.future;
+    if (cancelToken.isCancelled) throw _cancelledException(null);
+  }
+
+  ApiException _cancelledException(int? statusCode) => ApiException(
+        'Request cancelled',
+        statusCode: statusCode,
+        isNetwork: false,
+        failureKind: ApiFailureKind.cancelled,
+      );
+
+  ApiException _notLoggedInException() => const ApiException(
+        'Not logged in',
+        statusCode: 401,
+        isSessionExpired: true,
+        failureKind: ApiFailureKind.unauthorized,
+      );
 
   dynamic _decodeBody(Response<dynamic> response) {
     final raw = response.data;

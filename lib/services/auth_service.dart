@@ -62,6 +62,8 @@ class AuthService {
       },
       onResponse: (response, handler) async {
         // Never react to responses produced by our own re-login request.
+        // Note: this flag is process-wide, so concurrent requests also bypass
+        // recovery while a re-login is running (Phase 06 concurrency work).
         if (_reloginInFlight) return handler.next(response);
 
         if (_isSessionExpired(response.data)) {
@@ -69,6 +71,9 @@ class AuthService {
 
           if (await _silentRelogin()) {
             sessionRefreshes.value++;
+            // Auth recovery rejects the original request; it never replays it.
+            // Automatic retry remains exclusively in ApiClient's explicit
+            // safe-read retry loop (Phase 05A).
             return handler.reject(
               DioException(
                 requestOptions: response.requestOptions,
@@ -97,6 +102,8 @@ class AuthService {
         if (e.response?.statusCode == 401) {
           if (await _silentRelogin()) {
             sessionRefreshes.value++;
+            // Pass the 401 through for auth recovery only; never replay the
+            // failed request (mutations and side-effecting GETs included).
             return handler.next(e);
           }
           print('[AUTH_SERVICE] 401 with no silent re-login available — '

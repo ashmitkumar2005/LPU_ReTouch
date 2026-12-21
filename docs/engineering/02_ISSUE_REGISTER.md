@@ -6,6 +6,51 @@ Severity: **S1** critical data/session risk · **S2** high user-visible defect �
 
 ---
 
+## Phase 05A update — HTTP retry safety (2026-12-21, implementation/automated/physical verification complete)
+
+Finding **D (S1) is resolved**. `ApiClient` now uses an explicit `RequestPolicy`
+(`safeRead`, `authentication`, `mutation`, `noRetry`) passed into `_execute()`. Only verified
+side-effect-free `safeRead` GETs may retry genuine transient status-null connection/timeout
+transport failures; POSTs are never replayed (even if a caller passes `safeRead`), unknown/default
+operations never retry, and HTTP 400/401/403/404/409/422/500/502/503/504, session
+expiry/revocation, cancellation, certificate failure, malformed/JSON decode, business rejection,
+programming exceptions and cache persistence failures never retry. `DioExceptionType.unknown`
+with null status is not treated as transient. Max safe-read attempts remain **3** (1 initial + 2
+retries, 400 ms/800 ms backoff); mutation/auth/side-effect/unknown attempts are **1**.
+
+All 165 service API call sites were audited and classified: **134 safeRead GET**, **25 mutation
+POST**, **4 side-effecting noRetry GET** (`GenerateLeaveOTP`, `ValidateLeaveOTP`,
+`GetDEPaymentLink`, `ValidateTestKey`) and **2 read-shaped noRetry POST**
+(`GetMyMessagesHistory`, `GetDEContinueFee`). `CampusService.generateLeaveOTP()` is protected and
+single-attempt. Phase 04C stale fallback remains a separate decision (connection/timeout retry
+exhaustion and non-retried HTTP 5xx can still serve eligible stale schedule data; auth/
+cancellation/decode failures never do).
+
+`AuthService` interceptors were reviewed: `onResponse` rejects the original request with a
+synthetic `badResponse` after silent re-login and `onError` passes the original 401 through after
+recovery — neither replays the failed request. Phase 05A added explanatory comments; the existing
+process-wide `_reloginInFlight` bypass and 15 s cooldown remain documented Phase 06 work. Optional
+`CancelToken` support and stored-session checks before/after backoff prevent retry after
+cancellation or logout/session invalidation.
+
+Verification: **51 new tests** in `test/http_retry_policy_test.dart` (groups A–E); targeted
+retry/cache suites **149 passed**; full suite **286 passed / 0 failed / 0 skipped**, 19 files
+(was 235/18); analyzer **0 errors / 25 warnings / 323 info = 348** (unchanged); goldens unchanged.
+Physical-device verification **complete** on Xiaomi `23027RAD4I` (Android 15/API 35, serial
+`ca4e432b`) with isolated preview package `com.lputouch.lpu_touch_p05a` (fake transport,
+synthetic credentials/responses, no live OTP/payment/submission): all 11 checks passed, no
+Flutter exceptions in checked logcat; preview uninstalled and artifacts removed, real
+`com.lputouch.lpu_touch` untouched. Evidence log: `/tmp/opencode/phase05a_device_log.txt`.
+Detailed policy, matrix, inventory, limitations and rollback are in `07_HTTP_RETRY_POLICY.md` and
+`PROJECT_PROGRESS.md`.
+
+Remaining limits: Phase 06 single-flight auth concurrency/replay; Phase 05B UI double-tap
+prevention; no idempotency keys/queues/repositories; HTTP 5xx and `unknown`/certificate failures
+not retried; classification based on documented API inventory/call-site semantics rather than
+live production probing.
+
+---
+
 ## Phase 04C update — Cache correctness hardening (2026-12-21, implementation/automated/physical verification complete)
 
 Targeted repair after independent review of Phase 04A/04B; no new cache format, retention
@@ -195,7 +240,7 @@ until TTL expiry.
 | A | Production demo timetable flags | **Resolved (Phase 02)** | Phase 01 historical evidence: `timetable_screen.dart:41` `kShowDemoClasses = true` used at `:298`; `dashboard_screen.dart:502` `kShowDemoClassCards = true` used at `:626`. Phase 02 removed both flags, `_demoClasses` lists, demo counts/keys/branches and demo injection; grep under `lib/` finds no demo symbols. | S2 (resolved) |
 | B | `forceRefresh` propagation through Dashboard, TimetableScreen, AuthService, StudentService | **Resolved (Phase 03)** | Phase 01/02 historical evidence: `StudentService.fetchTimetableRows/fetchMakeups` accepted `forceRefresh`, but `AuthService.fetchTimetable`/`fetchMakeupAdjustments` exposed no parameter and screens called them plainly. Phase 03 added `forceRefresh` to both AuthService wrappers and forwards it from Dashboard/Timetable manual refreshes and explicit retries; production-path tests verify cache bypass, cache update, failure preservation and empty replacement with a fake transport. | S2 (resolved) |
 | C | Cache expiration deletes stale entries before `getStale()` can read them | **Resolved (Phase 04A)** | Phase 01/03 historical evidence: `cache_service.dart:72-76` deleted data + ts + ttl on an expired `get()`, so `getStale()` read null. Phase 04A `get()` returns null without deleting; the versioned record keeps the payload until `discardAfterMs`. `getStale()` now returns retained timetable/makeup data inside 48 h/24 h and never permanently expired or malformed data. Covered by `test/cache_lifecycle_test.dart` scenarios 09–18, 25. | S2 (resolved) |
-| D | Shared automatic retry for GET and POST | **Confirmed** | Both `ApiClient.get` (`api_client.dart:161-188`) and `.post` (`:190-218`) call the same `_execute`, whose `while(true)` retries the request closure for `maxRetries = 2` (`ApiConfig.maxRetries`, `:49`) on timeouts/connectionError/unknown-with-null-status (`:232-247`). Any POST (rectification `student_service.dart:139`, feedback/quiz/RMS/laundry etc.) is retried — duplicate-mutation risk | S1 |
+| D | Shared automatic retry for GET and POST | **Resolved (Phase 05A)** | Phase 01 evidence: both `ApiClient.get` and `.post` shared `_execute`, which retried the closure for `maxRetries = 2` on timeouts/connectionError/unknown-with-null-status, creating duplicate-mutation risk. Phase 05A added explicit `RequestPolicy` (`safeRead`/`authentication`/`mutation`/`noRetry`), explicit policy propagation through all 165 service call sites, POST hard-coded no-replay, transient classification excluding `unknown`/HTTP/cancel/certificate, and cancellation/logout checks. Covered by `test/http_retry_policy_test.dart` (51 tests). | S1 (resolved) |
 | E | Concurrent auth refresh race conditions | **Confirmed** | `auth_service.dart:42-44` (`_reloginInFlight`, `_lastReloginAt`, 15 s cooldown). `onResponse` skips handling when `_reloginInFlight` (`:64`), and `_silentRelogin` returns `false` immediately when in flight (`:119`) or inside cooldown (`:121-125`). Concurrent 401s therefore fail hard instead of awaiting the in-flight refresh; two genuine expiries <15 s apart are refused; `_reloginInFlight` is a plain bool across async gaps. Original request is rejected, not replayed (`:70-78`, `:97-99`) | S1 |
 | F | Logout deletes the installation device identifier | **Confirmed** | `logout()` → `await _storage.deleteAll()` (`auth_service.dart:680-684`) removes `lpu_deviceId` (`:237`). `_deviceIdCache` (`:238`) masks this only until process death; next cold start `getDeviceId()` (`:240-255`) generates a new `flutter-<uuid>`, so UMS sees a new device after logout/relogin | S2 |
 | G | Sensitive response logging | **Partially resolved** | Broad response logging was mostly removed (login logs status/length/key **names** only, `:271,279,295`), but `auth_service.dart:67` still prints the full `response.data` body whenever the session-expiry detector fires. `print` is not stripped in release (87 `avoid_print` diagnostics); profile name is printed at `:439` | S2 |

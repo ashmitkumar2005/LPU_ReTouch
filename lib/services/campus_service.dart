@@ -29,6 +29,7 @@ class CampusService {
     String? cacheName,
     bool forceRefresh = false,
     Duration ttl = CacheService.generalTTL,
+    RequestPolicy policy = RequestPolicy.noRetry,
   }) async {
     String? key;
     if (cacheName != null) {
@@ -43,6 +44,7 @@ class CampusService {
       order: ParamOrder.none,
       queryParameters: queryParameters,
       headers: {'Authorization': await _bearer()},
+      policy: policy,
     );
     if (key != null) await _cache.set(key, data, ttl: ttl);
     return data;
@@ -54,6 +56,7 @@ class CampusService {
       order: ParamOrder.none,
       data: body,
       headers: {'Authorization': await _bearer()},
+      policy: RequestPolicy.mutation,
     );
   }
 
@@ -96,7 +99,8 @@ class CampusService {
       if (hit != null) return hit;
     }
     final data = await _api.get('/GetLibraryLocation',
-        order: ParamOrder.tokenDeviceIdUserId);
+        order: ParamOrder.tokenDeviceIdUserId,
+        policy: RequestPolicy.safeRead);
     await _cache.set(key, data, ttl: CacheService.libraryTTL);
     return data;
   }
@@ -112,6 +116,7 @@ class CampusService {
       order: ParamOrder.tokenDeviceIdUserId,
       suffix:
           '/${Uri.encodeComponent(library)}/${Uri.encodeComponent(title.isEmpty ? '-' : title)}/${Uri.encodeComponent(author.isEmpty ? '-' : author)}',
+      policy: RequestPolicy.safeRead,
     );
     return rowsOf(data).map(LibraryBook.fromJson).toList();
   }
@@ -122,6 +127,7 @@ class CampusService {
       '/GetLibraryBookDetail',
       order: ParamOrder.tokenDeviceIdUserId,
       suffix: '/${Uri.encodeComponent(titleId)}/${Uri.encodeComponent(library)}',
+      policy: RequestPolicy.safeRead,
     );
   }
 
@@ -130,7 +136,9 @@ class CampusService {
     return _cachedRows(
       'library_issued',
       CacheService.libraryTTL,
-      () => _api.get('/GetUserLibraryBook', order: ParamOrder.tokenDeviceIdUserId),
+      () => _api.get('/GetUserLibraryBook',
+          order: ParamOrder.tokenDeviceIdUserId,
+          policy: RequestPolicy.safeRead),
       forceRefresh: forceRefresh,
     ).then((rows) => rows.map(IssuedBook.fromJson).toList());
   }
@@ -138,7 +146,10 @@ class CampusService {
   /// mobileapi `GET /api/Student/GetLibraryData` → `{LibraryData: [...]}`.
   Future<List<LibraryDataBook>> fetchLibraryData({bool forceRefresh = false}) async {
     final data = await _mobileGet('/api/Student/GetLibraryData',
-        cacheName: 'library_data', forceRefresh: forceRefresh, ttl: CacheService.libraryTTL);
+        cacheName: 'library_data',
+        forceRefresh: forceRefresh,
+        ttl: CacheService.libraryTTL,
+        policy: RequestPolicy.safeRead);
     return rowsOf(data).map(LibraryDataBook.fromJson).toList();
   }
 
@@ -147,7 +158,9 @@ class CampusService {
   /// `GET /api/HL/GetLeaveBalance/1` (casual) or `/3` (night) → `item1[0]`.
   Future<LeaveBalanceInfo?> fetchLeaveBalance({bool night = false, bool forceRefresh = false}) async {
     final data = await _mobileGet('/api/HL/GetLeaveBalance/${night ? 3 : 1}',
-        cacheName: 'leave_balance_$night', forceRefresh: forceRefresh);
+        cacheName: 'leave_balance_$night',
+        forceRefresh: forceRefresh,
+        policy: RequestPolicy.safeRead);
     final rows = rowsOf(data);
     if (rows.isEmpty) return null;
     return LeaveBalanceInfo.fromJson(rows.first);
@@ -156,44 +169,57 @@ class CampusService {
   /// `GET /api/HL/GetLeaveRecord`
   Future<List<LeaveRecord>> fetchLeaveRecords({bool forceRefresh = false}) async {
     final data = await _mobileGet('/api/HL/GetLeaveRecord',
-        cacheName: 'leave_records', forceRefresh: forceRefresh);
+        cacheName: 'leave_records',
+        forceRefresh: forceRefresh,
+        policy: RequestPolicy.safeRead);
     return rowsOf(data).map(LeaveRecord.fromJson).toList();
   }
 
   /// `GET /api/HL/GetLeaveType`
   Future<List<Map<String, dynamic>>> fetchLeaveTypes({bool forceRefresh = false}) async {
     final data = await _mobileGet('/api/HL/GetLeaveType',
-        cacheName: 'leave_types', forceRefresh: forceRefresh);
+        cacheName: 'leave_types',
+        forceRefresh: forceRefresh,
+        policy: RequestPolicy.safeRead);
     return rowsOf(data);
   }
 
   /// `GET /api/HL/GetReasonType/{leaveTypeId}`
   Future<List<Map<String, dynamic>>> fetchLeaveReasonTypes(String leaveTypeId) async {
     final data = await _mobileGet(
-        '/api/HL/GetReasonType/${Uri.encodeComponent(leaveTypeId)}');
+        '/api/HL/GetReasonType/${Uri.encodeComponent(leaveTypeId)}',
+        policy: RequestPolicy.safeRead);
     return rowsOf(data);
   }
 
   /// `GET /api/HL/GetLeaveTypeDates/{leaveTypeId}`
   Future<dynamic> fetchLeaveTypeDates(String leaveTypeId) {
-    return _mobileGet('/api/HL/GetLeaveTypeDates/${Uri.encodeComponent(leaveTypeId)}');
+    return _mobileGet('/api/HL/GetLeaveTypeDates/${Uri.encodeComponent(leaveTypeId)}',
+        policy: RequestPolicy.safeRead);
   }
 
   /// `GET /api/HL/GetLeaveGateStatus?leavetypeid={id}`
   Future<dynamic> fetchLeaveGateStatus(String leaveTypeId) {
     return _mobileGet('/api/HL/GetLeaveGateStatus',
-        queryParameters: {'leavetypeid': leaveTypeId});
+        queryParameters: {'leavetypeid': leaveTypeId},
+        policy: RequestPolicy.safeRead);
   }
 
   /// `GET /api/HL/GetStudentInfo`
-  Future<dynamic> fetchLeaveStudentInfo() => _mobileGet('/api/HL/GetStudentInfo');
+  Future<dynamic> fetchLeaveStudentInfo() => _mobileGet('/api/HL/GetStudentInfo',
+      policy: RequestPolicy.safeRead);
 
   /// `GET /api/HL/GenerateLeaveOTP`
-  Future<dynamic> generateLeaveOTP() => _mobileGet('/api/HL/GenerateLeaveOTP');
+  Future<dynamic> generateLeaveOTP() => _mobileGet(
+      '/api/HL/GenerateLeaveOTP',
+      // Side-effecting GET: generates an OTP and must never be retried.
+      policy: RequestPolicy.noRetry);
 
   /// `GET /api/HL/ValidateLeaveOTP/{otp}`
-  Future<dynamic> validateLeaveOTP(String otp) =>
-      _mobileGet('/api/HL/ValidateLeaveOTP/${Uri.encodeComponent(otp)}');
+  Future<dynamic> validateLeaveOTP(String otp) => _mobileGet(
+      '/api/HL/ValidateLeaveOTP/${Uri.encodeComponent(otp)}',
+      // Side-effecting GET: validates/consumes an OTP; never retry.
+      policy: RequestPolicy.noRetry);
 
   /// `POST /api/HL/InsertLeaveApplication` (body supplied by caller).
   Future<dynamic> insertLeaveApplication(Map<String, dynamic> body) =>
@@ -202,7 +228,9 @@ class CampusService {
   /// `GET /api/Student/GetHostelAtt` → hostel attendance rows.
   Future<List<HostelAttendanceRow>> fetchHostelAttendance({bool forceRefresh = false}) async {
     final data = await _mobileGet('/api/Student/GetHostelAtt',
-        cacheName: 'hostel_attendance', forceRefresh: forceRefresh);
+        cacheName: 'hostel_attendance',
+        forceRefresh: forceRefresh,
+        policy: RequestPolicy.safeRead);
     return rowsOf(data).map(HostelAttendanceRow.fromJson).toList();
   }
 
@@ -213,7 +241,9 @@ class CampusService {
     return _cachedRows(
       'placement_upcoming',
       CacheService.placementTTL,
-      () => _api.get('/GetPlacementDetails', order: ParamOrder.userIdTokenDeviceId),
+      () => _api.get('/GetPlacementDetails',
+          order: ParamOrder.userIdTokenDeviceId,
+          policy: RequestPolicy.safeRead),
       forceRefresh: forceRefresh,
     ).then((rows) => rows.map(PlacementDrive.fromJson).toList());
   }
@@ -224,7 +254,9 @@ class CampusService {
     return _cachedRows(
       'placement_drive_rounds',
       CacheService.placementTTL,
-      () => _api.get('/GetDrivesandRounds', order: ParamOrder.tokenDeviceIdUserId),
+      () => _api.get('/GetDrivesandRounds',
+          order: ParamOrder.tokenDeviceIdUserId,
+          policy: RequestPolicy.safeRead),
       forceRefresh: forceRefresh,
     );
   }
@@ -234,7 +266,9 @@ class CampusService {
     return _cachedRows(
       'placement_recent',
       CacheService.placementTTL,
-      () => _api.get('/GetRecentDrives', order: ParamOrder.userIdTokenDeviceId),
+      () => _api.get('/GetRecentDrives',
+          order: ParamOrder.userIdTokenDeviceId,
+          policy: RequestPolicy.safeRead),
       forceRefresh: forceRefresh,
     ).then((rows) => rows.map(PlacementDrive.fromJson).toList());
   }
@@ -244,7 +278,9 @@ class CampusService {
     return _cachedRows(
       'placement_result',
       CacheService.placementTTL,
-      () => _api.get('/GetDriveResult', order: ParamOrder.userIdTokenDeviceId),
+      () => _api.get('/GetDriveResult',
+          order: ParamOrder.userIdTokenDeviceId,
+          policy: RequestPolicy.safeRead),
       forceRefresh: forceRefresh,
     ).then((rows) => rows.map(PlacementDrive.fromJson).toList());
   }
@@ -254,7 +290,9 @@ class CampusService {
     return _cachedRows(
       'placement_selection',
       CacheService.placementTTL,
-      () => _api.get('/GetPlacementSelectionStatus', order: ParamOrder.tokenDeviceIdUserId),
+      () => _api.get('/GetPlacementSelectionStatus',
+          order: ParamOrder.tokenDeviceIdUserId,
+          policy: RequestPolicy.safeRead),
       forceRefresh: forceRefresh,
     );
   }
@@ -265,6 +303,7 @@ class CampusService {
       '/GetPreviousRounds',
       order: ParamOrder.tokenDeviceIdUserId,
       suffix: '/${Uri.encodeComponent(driveId)}/${Uri.encodeComponent(roundId)}',
+      policy: RequestPolicy.safeRead,
     );
     return rowsOf(data);
   }
@@ -272,35 +311,46 @@ class CampusService {
   /// mobileapi `GET /api/Student/GetDriveSummaryAll`
   Future<List<DriveSummaryRow>> fetchDriveSummaryAll({bool forceRefresh = false}) async {
     final data = await _mobileGet('/api/Student/GetDriveSummaryAll',
-        cacheName: 'drive_summary_all', forceRefresh: forceRefresh, ttl: CacheService.placementTTL);
+        cacheName: 'drive_summary_all',
+        forceRefresh: forceRefresh,
+        ttl: CacheService.placementTTL,
+        policy: RequestPolicy.safeRead);
     return rowsOf(data).map(DriveSummaryRow.fromJson).toList();
   }
 
   /// mobileapi `GET /api/Student/GetDriveSummaryTotal`
   Future<dynamic> fetchDriveSummaryTotal({bool forceRefresh = false}) =>
       _mobileGet('/api/Student/GetDriveSummaryTotal',
-          cacheName: 'drive_summary_total', forceRefresh: forceRefresh, ttl: CacheService.placementTTL);
+          cacheName: 'drive_summary_total',
+          forceRefresh: forceRefresh,
+          ttl: CacheService.placementTTL,
+          policy: RequestPolicy.safeRead);
 
   // ── Transport (mobileapi, Bearer) ─────────────────────────────────────────
 
   /// `GET /api/Student/GetBusRoutes` → `{item1: [...]}`
   Future<List<BusRoute>> fetchBusRoutes({bool forceRefresh = false}) async {
     final data = await _mobileGet('/api/Student/GetBusRoutes',
-        cacheName: 'bus_routes', forceRefresh: forceRefresh);
+        cacheName: 'bus_routes',
+        forceRefresh: forceRefresh,
+        policy: RequestPolicy.safeRead);
     return rowsOf(data).map(BusRoute.fromJson).toList();
   }
 
   /// `GET /api/Student/GetPickUpPoint/{routeId}` → `{item1: [...]}`
   Future<List<PickupPoint>> fetchPickupPoints(String routeId) async {
     final data = await _mobileGet(
-        '/api/Student/GetPickUpPoint/${Uri.encodeComponent(routeId)}');
+        '/api/Student/GetPickUpPoint/${Uri.encodeComponent(routeId)}',
+        policy: RequestPolicy.safeRead);
     return rowsOf(data).map(PickupPoint.fromJson).toList();
   }
 
   /// `GET /api/Student/GetTransportSession` → `{item1: [...]}`
   Future<List<TransportSessionInfo>> fetchTransportSessions({bool forceRefresh = false}) async {
     final data = await _mobileGet('/api/Student/GetTransportSession',
-        cacheName: 'transport_sessions', forceRefresh: forceRefresh);
+        cacheName: 'transport_sessions',
+        forceRefresh: forceRefresh,
+        policy: RequestPolicy.safeRead);
     return rowsOf(data).map(TransportSessionInfo.fromJson).toList();
   }
 
@@ -311,7 +361,9 @@ class CampusService {
     return _cachedRows(
       'doctors',
       CacheService.generalTTL,
-      () => _api.get('/GetDoctors', order: ParamOrder.tokenDeviceIdUserId),
+      () => _api.get('/GetDoctors',
+          order: ParamOrder.tokenDeviceIdUserId,
+          policy: RequestPolicy.safeRead),
       forceRefresh: forceRefresh,
     ).then((rows) => rows.map(Doctor.fromJson).toList());
   }
@@ -327,6 +379,7 @@ class CampusService {
       '/GetDoctorData',
       order: ParamOrder.tokenDeviceIdUserId,
       suffix: '/${Uri.encodeComponent(doctorId)}/${Uri.encodeComponent(d)}',
+      policy: RequestPolicy.safeRead,
     );
     return rowsOf(data).map(DoctorSlot.fromJson).toList();
   }
@@ -342,7 +395,10 @@ class CampusService {
     required String selectedSlot,
     required String description,
   }) async {
-    return _api.post('/SaveAppointment', order: ParamOrder.none, data: {
+    return _api.post('/SaveAppointment',
+        order: ParamOrder.none,
+        policy: RequestPolicy.mutation,
+        data: {
       'AccessToken': await _api.token,
       'deviceId': await _api.deviceId,
       'LoginName': await _api.userId,
@@ -363,6 +419,7 @@ class CampusService {
       '/GetVisitorPassCategory',
       order: ParamOrder.tokenDeviceIdUserId,
       suffix: '/${Uri.encodeComponent(loginType)}',
+      policy: RequestPolicy.safeRead,
     );
     return rowsOf(data);
   }
@@ -373,6 +430,7 @@ class CampusService {
       '/GetVisitorPassSubCategory',
       order: ParamOrder.tokenDeviceIdUserId,
       suffix: '/${Uri.encodeComponent(categoryId)}',
+      policy: RequestPolicy.safeRead,
     );
     return rowsOf(data);
   }
@@ -382,19 +440,27 @@ class CampusService {
     return _cachedRows(
       'visitor_passes',
       CacheService.generalTTL,
-      () => _api.get('/GetVisitorPassListing', order: ParamOrder.userIdTokenDeviceId),
+      () => _api.get('/GetVisitorPassListing',
+          order: ParamOrder.userIdTokenDeviceId,
+          policy: RequestPolicy.safeRead),
       forceRefresh: forceRefresh,
     ).then((rows) => rows.map(VisitorPassRow.fromJson).toList());
   }
 
   /// `POST /SaveVisitorGatePassRequest` (body = gatepass data map).
-  Future<dynamic> saveVisitorPass(Map<String, dynamic> data) =>
-      _api.post('/SaveVisitorGatePassRequest', order: ParamOrder.none, data: data);
+  Future<dynamic> saveVisitorPass(Map<String, dynamic> data) => _api.post(
+      '/SaveVisitorGatePassRequest',
+      order: ParamOrder.none,
+      data: data,
+      policy: RequestPolicy.mutation);
 
   /// `POST /UpdateVisitorPass` body
   /// `{AccessToken, deviceId, LoginName, VisitorID, Action: "C"}`.
   Future<dynamic> cancelVisitorPass(String visitorId) async {
-    return _api.post('/UpdateVisitorPass', order: ParamOrder.none, data: {
+    return _api.post('/UpdateVisitorPass',
+        order: ParamOrder.none,
+        policy: RequestPolicy.mutation,
+        data: {
       'AccessToken': await _api.token,
       'deviceId': await _api.deviceId,
       'LoginName': await _api.userId,
@@ -413,7 +479,8 @@ class CampusService {
       final hit = await _cache.get(key);
       if (hit != null) return asMapList(hit);
     }
-    final data = await _api.get('/GetStudentNoDues', order: ParamOrder.userIdTokenDeviceId);
+    final data = await _api.get('/GetStudentNoDues',
+        order: ParamOrder.userIdTokenDeviceId, policy: RequestPolicy.safeRead);
     List<Map<String, dynamic>> rows = const [];
     if (data is List) {
       rows = data
@@ -439,6 +506,7 @@ class CampusService {
       '/GetStudentNoDueDetails',
       order: ParamOrder.tokenDeviceIdUserId,
       suffix: '/${Uri.encodeComponent(noDueId)}',
+      policy: RequestPolicy.safeRead,
     );
     final map = data is List && data.isNotEmpty ? asMap(data.first) : asMap(data);
     if (map == null) return null;
@@ -452,7 +520,9 @@ class CampusService {
     return _cachedRows(
       'inventory',
       CacheService.generalTTL,
-      () => _api.get('/GetInventoryReport', order: ParamOrder.tokenDeviceIdUserId),
+      () => _api.get('/GetInventoryReport',
+          order: ParamOrder.tokenDeviceIdUserId,
+          policy: RequestPolicy.safeRead),
       forceRefresh: forceRefresh,
     ).then((rows) => rows.map(InventoryItem.fromJson).toList());
   }
@@ -468,7 +538,8 @@ class CampusService {
       if (hit != null) return asMap(hit);
     }
     final data = await _api.get('/GetCertificateRequest',
-        order: ParamOrder.tokenDeviceIdUserId);
+        order: ParamOrder.tokenDeviceIdUserId,
+        policy: RequestPolicy.safeRead);
     final map = asMap(data);
     if (map != null) await _cache.set(key, map, ttl: CacheService.generalTTL);
     return map;
@@ -479,21 +550,27 @@ class CampusService {
   /// `GET /api/Mess/GetMeals`
   Future<List<Map<String, dynamic>>> fetchMeals({bool forceRefresh = false}) async {
     final data = await _mobileGet('/api/Mess/GetMeals',
-        cacheName: 'mess_meals', forceRefresh: forceRefresh);
+        cacheName: 'mess_meals',
+        forceRefresh: forceRefresh,
+        policy: RequestPolicy.safeRead);
     return rowsOf(data);
   }
 
   /// `GET /api/Mess/Log`
   Future<List<Map<String, dynamic>>> fetchMessHistory({bool forceRefresh = false}) async {
     final data = await _mobileGet('/api/Mess/Log',
-        cacheName: 'mess_log', forceRefresh: forceRefresh);
+        cacheName: 'mess_log',
+        forceRefresh: forceRefresh,
+        policy: RequestPolicy.safeRead);
     return rowsOf(data);
   }
 
   /// `GET /api/Vendor/GetLaundryItem`
   Future<List<Map<String, dynamic>>> fetchLaundryItems({bool forceRefresh = false}) async {
     final data = await _mobileGet('/api/Vendor/GetLaundryItem',
-        cacheName: 'laundry_items', forceRefresh: forceRefresh);
+        cacheName: 'laundry_items',
+        forceRefresh: forceRefresh,
+        policy: RequestPolicy.safeRead);
     return rowsOf(data);
   }
 
@@ -534,7 +611,9 @@ class CampusService {
   /// `GET /api/Vendor/StudentLaundryList`
   Future<List<LaundryRecord>> fetchLaundryRecords({bool forceRefresh = false}) async {
     final data = await _mobileGet('/api/Vendor/StudentLaundryList',
-        cacheName: 'laundry_records', forceRefresh: forceRefresh);
+        cacheName: 'laundry_records',
+        forceRefresh: forceRefresh,
+        policy: RequestPolicy.safeRead);
     return rowsOf(data).map(LaundryRecord.fromJson).toList();
   }
 }

@@ -54,6 +54,7 @@ class FeeService {
     String? cacheName,
     bool forceRefresh = false,
     Duration ttl = CacheService.feesTTL,
+    RequestPolicy policy = RequestPolicy.noRetry,
   }) async {
     String? key;
     if (cacheName != null) {
@@ -67,6 +68,7 @@ class FeeService {
       '${ApiConfig.mobileBase}$path',
       order: ParamOrder.none,
       headers: {'Authorization': await _bearer()},
+      policy: policy,
     );
     if (key != null) await _cache.set(key, data, ttl: ttl);
     return data;
@@ -78,6 +80,7 @@ class FeeService {
       order: ParamOrder.none,
       data: body,
       headers: {'Authorization': await _bearer()},
+      policy: RequestPolicy.mutation,
     );
   }
 
@@ -91,7 +94,8 @@ class FeeService {
       if (hit != null) return FeeYearData.fromJson(hit);
     }
     final data = await _api.get('/GetFinYearReceipt',
-        order: ParamOrder.tokenDeviceIdUserId);
+        order: ParamOrder.tokenDeviceIdUserId,
+        policy: RequestPolicy.safeRead);
     await _cache.set(key, data, ttl: CacheService.feesTTL);
     return FeeYearData.fromJson(data);
   }
@@ -105,7 +109,8 @@ class FeeService {
       () async {
         final data = await _api.get('/StudentAccountStatmentForServiceNew',
             order: ParamOrder.userIdTokenDeviceId,
-            suffix: '/${Uri.encodeComponent(year)}');
+            suffix: '/${Uri.encodeComponent(year)}',
+            policy: RequestPolicy.safeRead);
         return cleanRows(data);
       },
       (rows) => rows.map(FeeStatementRow.fromJson).toList(),
@@ -120,7 +125,8 @@ class FeeService {
       CacheService.feesTTL,
       () async {
         final data = await _api.get('/StudentAccountStatmentHeadWise',
-            order: ParamOrder.userIdTokenDeviceId);
+            order: ParamOrder.userIdTokenDeviceId,
+            policy: RequestPolicy.safeRead);
         return cleanRows(data);
       },
       (rows) => rows.map(FeeHeadWiseRow.fromJson).toList(),
@@ -139,6 +145,7 @@ class FeeService {
       order: ParamOrder.tokenDeviceIdUserId,
       suffix:
           '/${Uri.encodeComponent(accountCode)}/${Uri.encodeComponent(finYear)}/${Uri.encodeComponent(receiptNo)}',
+      policy: RequestPolicy.safeRead,
     );
     final map = data is List && data.isNotEmpty ? asMap(data.first) : asMap(data);
     if (map == null) return null;
@@ -150,7 +157,9 @@ class FeeService {
   /// mobileapi `GET /api/Student/GetFeeBalance` → `{item1: [{balance, lastDate, term}]}`.
   Future<FeeBalanceInfo?> fetchFeeBalance({bool forceRefresh = false}) async {
     final data = await _mobileGet('/api/Student/GetFeeBalance',
-        cacheName: 'fee_balance', forceRefresh: forceRefresh);
+        cacheName: 'fee_balance',
+        forceRefresh: forceRefresh,
+        policy: RequestPolicy.safeRead);
     final root = asMap(data);
     final rows = asMapList(root?['item1'] ?? data);
     if (rows.isEmpty) return null;
@@ -194,7 +203,8 @@ class FeeService {
       CacheService.feesTTL,
       () async {
         final data = await _mobileGet('/api/FeeExt/GetFeeExtensionCategory',
-            forceRefresh: forceRefresh);
+            forceRefresh: forceRefresh,
+            policy: RequestPolicy.safeRead);
         return cleanRows(data);
       },
       (rows) => rows.map(FeeExtensionCategory.fromJson).toList(),
@@ -205,35 +215,40 @@ class FeeService {
   /// `GET /api/FeeExt/GetFeeBalance/{regNo}` → array of fee-head balances.
   Future<List<FeeExtBalanceRow>> fetchFeeExtensionBalance(String regNo) async {
     final data = await _mobileGet(
-        '/api/FeeExt/GetFeeBalance/${Uri.encodeComponent(regNo)}');
+        '/api/FeeExt/GetFeeBalance/${Uri.encodeComponent(regNo)}',
+        policy: RequestPolicy.safeRead);
     return cleanRows(data).map(FeeExtBalanceRow.fromJson).toList();
   }
 
   /// `GET /api/FeeExt/GetFeeSchedule/{regNo}`
   Future<List<FeeExtScheduleRow>> fetchFeeExtensionSchedule(String regNo) async {
     final data = await _mobileGet(
-        '/api/FeeExt/GetFeeSchedule/${Uri.encodeComponent(regNo)}');
+        '/api/FeeExt/GetFeeSchedule/${Uri.encodeComponent(regNo)}',
+        policy: RequestPolicy.safeRead);
     return cleanRows(data).map(FeeExtScheduleRow.fromJson).toList();
   }
 
   /// `GET /api/FeeExt/GetFeeDateExtensionRecord/{regNo}`
   Future<List<FeeExtRecordRow>> fetchFeeExtensionRecords(String regNo) async {
     final data = await _mobileGet(
-        '/api/FeeExt/GetFeeDateExtensionRecord/${Uri.encodeComponent(regNo)}');
+        '/api/FeeExt/GetFeeDateExtensionRecord/${Uri.encodeComponent(regNo)}',
+        policy: RequestPolicy.safeRead);
     return cleanRows(data).map(FeeExtRecordRow.fromJson).toList();
   }
 
   /// `GET /api/FeeExt/GetFeeExtensionStudentDetails/{regNo}`
   Future<FeeExtStudentDetails?> fetchFeeExtensionStudentDetails(String regNo) async {
     final data = await _mobileGet(
-        '/api/FeeExt/GetFeeExtensionStudentDetails/${Uri.encodeComponent(regNo)}');
+        '/api/FeeExt/GetFeeExtensionStudentDetails/${Uri.encodeComponent(regNo)}',
+        policy: RequestPolicy.safeRead);
     if (data == null) return null;
     return FeeExtStudentDetails.fromJson(data);
   }
 
   /// `GET /api/FeeExt/GetFeeDateExtensionPopup`
-  Future<dynamic> fetchFeeExtensionPopup() =>
-      _mobileGet('/api/FeeExt/GetFeeDateExtensionPopup');
+  Future<dynamic> fetchFeeExtensionPopup() => _mobileGet(
+      '/api/FeeExt/GetFeeDateExtensionPopup',
+      policy: RequestPolicy.safeRead);
 
   /// `POST /api/FeeExt/SaveStudentFeeExtension`
   /// body `{RegNo, FeeExtDate, FeeAccountCode, TermID, Reason, Category}`.
@@ -277,6 +292,8 @@ class FeeService {
       order: ParamOrder.none,
       data: {'regno': userId},
       headers: {'Authorization': await _bearer()},
+      // Read-shaped POST endpoint: POSTs are never retried automatically.
+      policy: RequestPolicy.noRetry,
     );
     await _cache.set(key, data, ttl: CacheService.feesTTL);
     return ContinueFeeData.fromJson(data);
@@ -303,6 +320,8 @@ class FeeService {
         'frmcontinuefee_Session': session,
       },
       headers: {'Authorization': await _bearer()},
+      // Generates/returns a payment link: side-effecting GET, never retried.
+      policy: RequestPolicy.noRetry,
     );
     final root = asMap(data);
     final details = asMap(root?['feeDetails']);
