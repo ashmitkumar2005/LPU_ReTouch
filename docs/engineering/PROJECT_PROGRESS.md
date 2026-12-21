@@ -1,6 +1,6 @@
 # PROJECT PROGRESS — LPU ReTouch architectural stabilization (24 phases)
 
-Last updated: **Phase 05B.2B student eligibility, feature audit and menu visibility corrections complete (automated verification complete; physical-device verification pending, 2026-12-21). Phase 05B.2A is committed at `7d3c5dd`; Phase 05B.2B changes are uncommitted on top of it.**
+Last updated: **Phase 05B.2B student eligibility, feature audit and menu visibility corrections complete (automated verification complete; physical-device verification pending, 2026-12-21). Phase 05B.2A is committed at `7d3c5dd`; Phase 05B.2B is committed at `9addb80` on top of it.**
 Phase 01 baseline commit: `b79d7ccc8a175350f072e451f02569f6c0c88d88` (branch `main`, tracked tree clean at that point).
 Phase 04A/04B base commit: `cbbb58fa3dcfd09a348618b50a283720a5f60e16`. Phase 04C reviewed base
 commit: `abd38919bf82adaf31b19d20ca9596671d35936b`; Phase 04C is committed at
@@ -8,7 +8,7 @@ commit: `abd38919bf82adaf31b19d20ca9596671d35936b`; Phase 04C is committed at
 `4435c5a99f90ffd2c0f8b4ba582fad7a27eac69a`. Phase 05B.1 is committed at
 `fb501b97f6b2e8314be58b3d0b5b715786ebf6c6` (verified starting commit for Phase 05B.2A).
 Phase 05B.2A is committed at `7d3c5dd` (`fix: add quiz submission safety guards`) on top of
-`fb501b9`. Phase 05B.2B changes are uncommitted in the working tree on top of `7d3c5dd`.
+`fb501b9`. Phase 05B.2B is committed at `9addb80` on top of `7d3c5dd`.
 Authoritative reference for all future phases: this `docs/engineering/` directory.
 
 **Rule for future agents:** update this file at the end of every phase; preserve existing
@@ -48,7 +48,7 @@ not started. Do not begin them without explicit instruction.
 - [x] **05A HTTP retry policy** — COMPLETE (automated + physical-device verification)
 - [x] **05B.1 Submission safety foundation + hostel/OTP integration** — COMPLETE (committed `fb501b9`; automated + physical-device preview verification)
 - [x] **05B.2A Quiz submission safety + shared foundation corrections** — COMPLETE (committed `7d3c5dd`; automated + physical-device preview verification)
-- [x] **05B.2B Student eligibility, feature audit and menu visibility corrections** — COMPLETE (automated verification complete; physical-device verification pending; uncommitted on `7d3c5dd`)
+- [x] **05B.2B Student eligibility, feature audit and menu visibility corrections** — COMPLETE (committed `9addb80`; automated verification complete; physical-device verification pending)
 - [ ] **05B HTTP retry safety follow-up (remaining UI double-tap prevention: 05B.2C–05B.4)** — NOT STARTED
 - [ ] 06 Authentication concurrency
 - [ ] 07 Credential and account isolation
@@ -1075,8 +1075,9 @@ test files and revert the Phase 05B.2A doc sections. No dependency/schema/cache/
 migration needed; no preview package remains installed.
 
 **Subsequent status:** Phase 05B.2A is committed at `7d3c5dd`; Phase 05B.2B (student eligibility,
-feature audit and menu visibility corrections) is complete for automated verification and
-uncommitted on top of `7d3c5dd`. 05B.2C, 05B.3, 05B.4 and Phase 06 remain not started.
+feature audit and menu visibility corrections) is committed at `9addb80` and complete for
+automated verification (physical-device verification pending). 05B.2C, 05B.3, 05B.4 and Phase 06
+remain not started.
 
 ## Phase 05B.2B — Student eligibility, feature audit and menu visibility corrections (COMPLETE automated; physical-device verification pending, 2026-12-21)
 
@@ -1093,7 +1094,7 @@ preserved persisted Quick Access safely, removed the student attendance rectific
 gated ODL feedback categories. Attendance rectification submission migration is explicitly
 excluded (source/service preserved, hidden from students, zero rectification calls while browsing
 attendance). No 05B.2C BackToBasics, 05B.3 financial, 05B.4 remaining screens or Phase 06 work was
-started; no commit or push.
+started.
 
 **Implementation changes:**
 - Created `lib/utils/feature_eligibility.dart` (pure Dart, no Flutter/storage/network imports):
@@ -1144,9 +1145,9 @@ checklist when the Xiaomi `23027RAD4I` (`ca4e432b`) is available.
 `test/menu_router_test.dart`, `test/menu_router_phase_g_test.dart`, `PROJECT_PROGRESS.md`,
 `02_ISSUE_REGISTER.md`, `04_TEST_BASELINE.md`, `08_SUBMISSION_SAFETY.md`.
 
-**Rollback:** on top of `7d3c5dd`, restore the six modified `lib/`/test files, delete the three
-new code/test files plus `09_STUDENT_FEATURE_ELIGIBILITY.md`, and revert the Phase 05B.2B doc
-sections; preserve unrelated untracked files. No dependency/schema/cache/API/golden migration.
+**Rollback:** on top of `7d3c5dd` (reverting commit `9addb80`), restore the six modified
+`lib/`/test files, delete the three new code/test files plus
+`09_STUDENT_FEATURE_ELIGIBILITY.md`, and revert the Phase 05B.2B doc sections; preserve unrelated untracked files. No dependency/schema/cache/API/golden migration.
 
 **Next phase (awaiting explicit instruction/review):** 05B.2C BackToBasics, 05B.3 financial, 05B.4
 remaining submission screens or as explicitly assigned; do not proceed automatically. Re-check
@@ -1156,8 +1157,8 @@ baseline and device verification/authorization before starting.
 
 
 - **Status:** 05B.1 is committed at `fb501b9`; 05B.2A is committed at `7d3c5dd`; 05B.2B (student
-  eligibility, feature audit and menu visibility corrections) is complete for automated
-  verification, uncommitted on top of `7d3c5dd`, with physical-device verification pending. See
+  eligibility, feature audit and menu visibility corrections) is committed at `9addb80`, complete
+  for automated verification, with physical-device verification pending. See
   `08_SUBMISSION_SAFETY.md` and `09_STUDENT_FEATURE_ELIGIBILITY.md`. Remaining 05B.2C
   (BackToBasics), 05B.3 (financial) and 05B.4 (remaining submission screens) plus Phase 06 remain
   **not started** pending explicit instruction; do not proceed automatically.
@@ -1412,8 +1413,8 @@ baseline and device verification/authorization before starting.
 2. Verify git state: `git status --porcelain`. Phase 05A is committed at
    `4435c5a99f90ffd2c0f8b4ba582fad7a27eac69a` on `main`; Phase 05B.1 is committed at
    `fb501b97f6b2e8314be58b3d0b5b715786ebf6c6`; Phase 05B.2A is committed at `7d3c5dd`
-   (`fix: add quiz submission safety guards`); Phase 05B.2B changes are uncommitted in the working
-   tree on top of `7d3c5dd`. Preserve unrelated untracked files (`LPU+Touch_23.53_APKPure.xapk`,
+   (`fix: add quiz submission safety guards`); Phase 05B.2B is committed at `9addb80` on top of
+   `7d3c5dd`. Preserve unrelated untracked files (`LPU+Touch_23.53_APKPure.xapk`,
    `ai-essay.md`, `prototype/`, `test/failures/`); do not reset/clean.
 3. Re-run `flutter analyze` and `flutter test` before changes and record counts (current
    baseline after Phase 05B.2B: 0 errors / 23 warnings / 323 info = 346; 397 pass across 25 files;

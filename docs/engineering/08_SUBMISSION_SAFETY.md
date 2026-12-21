@@ -6,8 +6,8 @@ and leave`). **Phase 05B.2A (quiz submission safety + shared foundation correcti
 for implementation/automated verification and physical-device preview verification on
 2026-12-21, and **committed at `7d3c5dd`** (`fix: add quiz submission safety guards`) on top of
 `fb501b9`.
-**Phase 05B.2B (student eligibility, feature audit and menu visibility corrections)** is complete
-for automated verification and uncommitted in the working tree on top of `7d3c5dd`; physical-device
+**Phase 05B.2B (student eligibility, feature audit and menu visibility corrections)** is committed
+at `9addb80` on top of `7d3c5dd` and complete for automated verification; physical-device
 verification is **PENDING** (no device attached at verification time). Phase 05B.2B is **not**
 another submission-safety migration: it audits role eligibility, adds the pure visibility policy
 and hides confirmed employee/other-role workflows from students. **Attendance rectification
@@ -619,8 +619,8 @@ transport, synthetic fixtures, cleanup, no real data/network).
 
 Phase 05B.1 is committed at `fb501b97f6b2e8314be58b3d0b5b715786ebf6c6` (on top of Phase 05A
 commit `4435c5a99f90ffd2c0f8b4ba582fad7a27eac69a`). Phase 05B.2A is committed at `7d3c5dd`
-(`fix: add quiz submission safety guards`) on top of `fb501b9`. Phase 05B.2B changes are
-uncommitted in the working tree on top of `7d3c5dd`.
+(`fix: add quiz submission safety guards`) on top of `fb501b9`. Phase 05B.2B is committed at
+`9addb80` on top of `7d3c5dd`.
 
 Phase 05B.2A rollback (no dependency, schema, cache format, API contract, navigation, theme or
 golden change; no data migration or device cleanup beyond the preview already removed):
@@ -638,8 +638,8 @@ Historical Phase 05B.1 rollback (if reverting the committed phase itself): resto
 `test/submission_controller_test.dart`, `test/hostel_submission_test.dart` and revert its doc
 sections.
 
-Phase 05B.2B rollback (eligibility/visibility only, no submission foundation touched): on top of
-`7d3c5dd`, restore `lib/utils/menu_router.dart`, `lib/screens/attendance_screen.dart`,
+Phase 05B.2B rollback (eligibility/visibility only, no submission foundation touched): reverting
+commit `9addb80` (on top of `7d3c5dd`), restore `lib/utils/menu_router.dart`, `lib/screens/attendance_screen.dart`,
 `lib/screens/feedback_screen.dart`, `lib/services/quick_access_service.dart`,
 `lib/widgets/liquid_search_overlay.dart`, `test/menu_router_test.dart` and
 `test/menu_router_phase_g_test.dart`; delete `lib/utils/feature_eligibility.dart`,

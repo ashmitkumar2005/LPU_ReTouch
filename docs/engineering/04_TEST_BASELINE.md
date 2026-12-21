@@ -3,7 +3,7 @@
 ## Phase 05B.2B update — Student eligibility, feature audit and menu visibility (2026-12-21; automated verification complete, physical-device verification pending)
 
 Source state: Phase 05B.2A is committed at `7d3c5dd` (`fix: add quiz submission safety guards`) on
-top of `fb501b9`; Phase 05B.2B changes are uncommitted on top of `7d3c5dd`. Baseline verified at
+top of `fb501b9`; Phase 05B.2B is committed at `9addb80` on top of `7d3c5dd`. Baseline verified at
 start: **360 passed / 0 failed / 0 skipped**, **23 files**; `flutter analyze` **0 errors / 25
 warnings / 323 info = 348**.
 

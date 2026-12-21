@@ -1,11 +1,10 @@
 # 09 — Student Feature Eligibility, Feature Audit and Menu Visibility (Phase 05B.2B)
 
 Status: **Phase 05B.2B complete for implementation + automated verification; physical-device
-verification pending (no Android device attached at verification time).** Changes are
-uncommitted in the working tree on top of Phase 05B.2A commit `7d3c5dd`
-(`fix: add quiz submission safety guards`). Phase 05B.2C (BackToBasics), 05B.3 (financial),
-05B.4 (remaining submission screens) and Phase 06 are **not started**; no commit or push was
-performed.
+verification pending (no Android device attached at verification time).** Committed at
+`9addb80` on top of Phase 05B.2A commit `7d3c5dd` (`fix: add quiz submission safety guards`).
+Phase 05B.2C (BackToBasics), 05B.3 (financial), 05B.4 (remaining submission screens) and
+Phase 06 are **not started**.
 
 This phase replaces the previously planned attendance-rectification submission migration with a
 student eligibility/feature-audit/visibility correction phase. Attendance rectification source
@@ -296,10 +295,11 @@ production app/data untouched.
 **Verification summary:** `flutter test` 397 passed / 0 failed / 0 skipped across 25 files;
 `flutter analyze` 346 issues (0 errors / 23 warnings / 323 info; no new diagnostics, 2 old
 unreachable-switch warnings removed by duplicate-alias cleanup); `git diff --check` exit 0;
-both existing goldens unchanged and passing; unrelated untracked files preserved; no commit or
-push.
+both existing goldens unchanged and passing; unrelated untracked files preserved; committed at
+`9addb80`.
 
-**Rollback:** on top of `7d3c5dd`, restore the six modified `lib/` and `test/` files to HEAD,
+**Rollback:** reverting commit `9addb80` (on top of `7d3c5dd`), restore the six modified `lib/`
+and `test/` files to `7d3c5dd`,
 delete the four new files listed above, and revert the Phase 05B.2B documentation sections;
 preserve unrelated untracked files. No dependency, schema, cache, API contract, golden or data
 migration is involved.

@@ -9,9 +9,9 @@ Severity: **S1** critical data/session risk · **S2** high user-visible defect �
 ## Phase 05B.2B update — Student eligibility, feature audit and menu visibility corrections (2026-12-21; automated verification complete, physical-device verification pending)
 
 Phase 05B.2B replaces the previously planned attendance-rectification submission migration with
-an evidence-based student eligibility audit and visibility correction. It is uncommitted on top
-of committed Phase 05B.2A (`7d3c5dd`, `fix: add quiz submission safety guards`) and Phase 05B.1
-(`fb501b9`).
+an evidence-based student eligibility audit and visibility correction. It is committed at
+`9addb80` on top of Phase 05B.2A (`7d3c5dd`, `fix: add quiz submission safety guards`) and
+Phase 05B.1 (`fb501b9`).
 
 - **Centralized policy:** new pure-Dart `lib/utils/feature_eligibility.dart` (no Flutter/storage/
   network imports) classifies core student, conditional student, shared, faculty/employee, other
