@@ -1,9 +1,9 @@
 # 10 — Phase 05 Engagement, RMS, Feedback and timed-assessment submission safety
 
-Status: **implemented and verified with automated tests only; physical-device verification
-pending.** Starting commit: `89c8b9d8f92c8ad4619f7bfa6acc412c591a6854` on branch
-`phase5-engagement` (`docs: record Phase 05B.2B commit status`). No dependencies, endpoints,
-payload formats, cache schemas, or unrelated files were changed.
+Status: **implemented and verified with automated tests and isolated physical-device preview
+verification (2026-12-21).** Starting commit: `89c8b9d8f92c8ad4619f7bfa6acc412c591a6854` on
+branch `phase5-engagement` (`docs: record Phase 05B.2B commit status`). No dependencies,
+endpoints, payload formats, cache schemas, or unrelated files were changed.
 
 ## 1. Scope and changed files
 
@@ -182,7 +182,49 @@ After Phase 05 changes:
   warnings in owned files (owned files contain only info-level `prefer_const_constructors`
   lints). The 21 warnings are outside owned files.
 - `git diff --check`: clean (exit 0).
-- No physical-device verification was performed; automated verification only.
+
+### Physical-device preview verification (2026-12-21)
+
+Verified on the connected Xiaomi `23027RAD4I` (`ca4e432b`, Android 15/API 35), unlocked by the
+owner, using an isolated preview copy at `/tmp/opencode` with `applicationId`
+`com.lputouch.lpu_touch_p05`, label `LPU Preview 05 Engagement`, a fake Dio transport and
+synthetic credentials/fixtures. No live network calls or production data were used; the
+production package `com.lputouch.lpu_touch` and its data were untouched. Direct `adb install`
+returned `INSTALL_FAILED_USER_RESTRICTED`, so the APK was installed through the on-device
+Package Installer with owner-authorized MIUI confirmation; no developer/security settings were
+toggled. Checks used adb input, UI hierarchy dumps and logcat:
+
+- **BackToBasics timed test (manual):** answered both questions; two rapid `Submit Test` taps
+  produced exactly one `POST BackToBasicsSubmitTestResponse` with snapshot
+  `{"TestID":"TEST1","TimeRemaiing":"04:36","QuestionList":[Q1/O1,Q2/O1]}`; one success dialog;
+  dismissing returned to the test list.
+- **BackToBasics timed test (1-minute expiry):** answered only Q1 and waited to expiry; one
+  automatic submission fired with partial answers
+  `{"TestID":"TEST1","TimeRemaiing":"00:00","QuestionList":[Q1/O1]}`; one success dialog; total
+  test-submit POSTs across both scenarios = 2 (one per scenario).
+- **RMS create:** double `Submit Request` tap produced exactly one `POST
+  RMSMtsInsertMessage` with the full synthetic payload; a message-only HTTP 200 response was
+  classified uncertain and all fields were preserved. Retry opened the deliberate
+  `Previous submission unconfirmed` dialog (`Cancel` / `Check history` / `Submit anyway`) with
+  no POST. `Check history` made one read-only `GET GetRMSByUserId` and returned to the same
+  confirmation; `Cancel` made no POST and preserved the form; `Submit anyway` made a deliberate
+  second identical POST and showed success/sheet close.
+- **RMS rating:** selected rating 4; double `Submit Rating` tap produced exactly one `POST
+  SaveRating`; message-only HTTP 200 stayed uncertain with selection/snapshot preserved;
+  retry confirmation and `Submit anyway` produced an identical second POST and success close.
+- **Feedback student (regular role):** no ODL section/category UI appeared and no category
+  fetch (`SelectfeedbackCategory` / `SelectFeedbackQuestions`) was requested. Selected a
+  schedule, rated Q1=5/Q2=4 with remark `SYN_REMARK`; double `Submit Feedback` tap produced
+  exactly one `POST SaveStudentFeedback` with the expected snapshot (including `RegNo`,
+  `AccessToken`, `DeviceId`); message-only HTTP 200 stayed uncertain with inputs preserved.
+  `Cancel` in the confirmation dialog made no POST and preserved inputs; `Submit anyway`
+  produced an identical second POST, `ReturnValue` 1 success, cleared ratings/remarks and
+  refreshed feedback data with no ODL fetches.
+- **Runtime cleanliness:** no Flutter errors, exceptions or `FATAL EXCEPTION` lines in logcat.
+- **Cleanup:** preview package uninstalled; device `/sdcard` temp APK/UI files and
+  `/tmp/opencode` preview source/build removed; `pm list packages` shows only
+  `com.lputouch.lpu_touch`. Evidence summary/log kept outside the repo at
+  `/tmp/opencode/p05_device_verified.txt` and `/tmp/opencode/p05_device_evidence.log`.
 
 ## 6. Remaining uncertainties and limitations
 
@@ -215,7 +257,7 @@ After Phase 05 changes:
   and sanitizer APIs were reused unchanged.
 - Follow-up outside this phase’s file ownership: update `PROJECT_PROGRESS.md`,
   `02_ISSUE_REGISTER.md` and `04_TEST_BASELINE.md` with this phase’s final commit SHA and
-  results; run physical-device verification when a device is available.
+  results; physical-device preview verification itself has been completed (see §5).
 - Optional shared follow-up (requires auditing other screens first): the shared
   `classifySubmissionResponse` helper still treats legacy non-failure `ReturnValue` strings as
   success for non-Phase-05 callers. Phase 05 avoids relying on that path, but a separate phase
@@ -225,9 +267,11 @@ After Phase 05 changes:
 
 ## 8. Rollback instructions
 
-The change is a single local commit on `phase5-engagement` on top of
-`89c8b9d8f92c8ad4619f7bfa6acc412c591a6854`; nothing was pushed or merged. To roll back
-without rewriting history:
+The Phase 05 implementation is committed as
+`d4724366031d47561cef48603e5cdfec4e969acf` on `phase5-engagement` on top of
+`89c8b9d8f92c8ad4619f7bfa6acc412c591a6854`, followed by a documentation-only commit recording
+the physical-device preview verification; nothing was pushed or merged. To roll back without
+rewriting history:
 
 1. `git revert <phase-05-commit-sha>` from a clean branch, or inspect the exact change with
    `git diff 89c8b9d8f92c8ad4619f7bfa6acc412c591a6854..HEAD -- lib/services/engagement_service.dart lib/screens/back_to_basics_screen.dart lib/screens/rms_screen.dart lib/screens/feedback_screen.dart lib/core/submission/engagement test/phase5_*_test.dart docs/engineering/10_PHASE5_ENGAGEMENT.md`.
