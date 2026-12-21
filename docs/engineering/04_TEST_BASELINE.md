@@ -1,5 +1,65 @@
 # 04 — Test Baseline
 
+## Phase 05B.1 update — Submission safety foundation + hostel/OTP integration (2026-12-21; automated and physical verification complete)
+
+Commands: `flutter test` (exit 0; all tests pass) and `flutter analyze` (348 issues: 0 errors /
+25 warnings / 323 info; unchanged from Phase 05A). Added two synthetic test files with **35 new
+tests**: `test/submission_controller_test.dart` (10 unit tests for the reusable controller) and
+`test/hostel_submission_test.dart` (25 widget tests for hostel OTP/leave/generation/recovery/
+lifecycle/privacy). They use real `HostelScreen`/`CampusService`/`AuthService`/`ApiClient`/
+`CacheService` code with a fake Dio transport, synthetic credentials/rows/OTP placeholders and
+isolated temporary Hive storage; no dependency changes, no golden regeneration, no live API
+calls, real OTPs or real leave submissions. Total tests **321 passed / 0 failed / 0 skipped**
+across **21 files** (was 286 across 19); analyzer unchanged; both existing goldens pass
+unchanged.
+
+| Metric | Phase 01 | Phase 05A | Phase 05B.1 current |
+|---|---|---|---|
+| Total / passed | 81 / 81 | 286 / 286 | **321 / 321** |
+| Failed / skipped | 0 / 0 | 0 / 0 | **0 / 0** |
+| Test files | 12 | 19 | **21** |
+| Unit tests | 67 | 216 | **226** (+10 controller) |
+| Widget tests (incl. 2 goldens) | 14 | 70 | **95** (+25 hostel) |
+| Analyzer errors / warnings / info | 0 / 25 / 324 | 0 / 25 / 323 = 348 | **0 / 25 / 323 = 348** (unchanged) |
+| Goldens | 2 unchanged | 2 unchanged | **2 unchanged, both pass** |
+
+### New Phase 05B.1 coverage (35 tests)
+
+- **A. Submission foundation (01–10):** initial idle state; confirmed success transition; validation
+  failure releases guard; rapid duplicate calls execute once; duplicate before first async
+  completion executes once; exceptions release guard with uncertain outcome; independent
+  operations do not block each other; subsequent deliberate submission after rejection; disposal
+  during active operation is safe with no post-dispose notifications; rebuild/state reads do not
+  reset in-flight protection. (`test/submission_controller_test.dart`)
+- **B. OTP generation (11–16):** ten rapid OTP taps create exactly one request; button disabled
+  with progress indicator while pending; timeout shows uncertain copy, restores button, no
+  automatic retry; success restores button; deliberate subsequent OTP request allowed; raw
+  payload/OTP/ReturnValue never rendered. (`test/hostel_submission_test.dart`)
+- **C. Leave application submission (17–26):** double-tap Submit creates one request; direct
+  handler re-entry creates one request; validation errors make zero requests; success shows
+  message once, clears form/dates, preserves selected type and refreshes history; confirmed
+  rejection preserves input and allows subsequent request; ambiguous timeout is uncertain; lost
+  connection never auto-resubmits; empty response uncertain; malformed response uncertain;
+  unknown/message-only response uncertain. (`test/hostel_submission_test.dart`)
+- **D. Recovery, lifecycle and privacy (27–35):** Check leave history makes only a read-only
+  record fetch; failed history lookup never resubmits; navigating away during pending submission
+  is lifecycle-safe; rebuild during submission does not duplicate; uncertain resubmission warns
+  of duplicate risk and Cancel preserves input; deliberate Submit anyway sends one resubmission;
+  pre-dispatch failure allows safe retry without duplicate warning; Check leave history from
+  duplicate dialog never resubmits; raw server/exception details are never exposed or logged.
+  (`test/hostel_submission_test.dart`)
+
+Targeted suites run separately: new host test/controller tests **35 passed**; existing
+`http_retry_policy_test.dart` (51), `production_schedule_cache_test.dart` (7) and
+`offline_schedule_fallback_test.dart` (46) = **104 passed**, all green. Physical-device
+verification complete on Xiaomi `23027RAD4I` (Android 15/API 35) with isolated preview package
+`com.lputouch.lpu_touch_p05b1`, fake transport and synthetic data (rapid taps -> 1 request,
+timeout uncertain/no auto-retry, preserved form/dates, read-only history switch, duplicate-risk
+dialog/Cancel/Submit anyway single deliberate request, success clear + history refresh);
+preview uninstalled and real package untouched. Full details: `08_SUBMISSION_SAFETY.md`.
+
+---
+
 ## Phase 05A update — HTTP retry policy (2026-12-21; automated and physical verification complete)
 
 Command: `flutter test` (exit 0; all tests pass). `flutter analyze` reports **348 issues**

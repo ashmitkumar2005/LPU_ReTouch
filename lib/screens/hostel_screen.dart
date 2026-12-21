@@ -1,9 +1,10 @@
 import 'package:flutter/material.dart';
 
+import '../core/submission/submission_controller.dart';
+import '../core/submission/submission_outcome.dart';
 import '../core/theme/app_text_styles.dart';
 import '../core/theme/design_tokens.dart';
 import '../models/campus_models.dart';
-import '../models/model_utils.dart';
 import '../services/campus_service.dart';
 import '../widgets/dynamic_fields.dart';
 import '../widgets/record_list.dart';
@@ -11,6 +12,8 @@ import '../widgets/sub_page_scaffold.dart';
 
 /// Hostel & leave — mobileapi `/api/HL/*` and `/api/Student/GetHostelAtt`
 /// (Bearer NToken).
+enum _UncertainResubmitAction { checkHistory, submitAnyway }
+
 class HostelScreen extends StatefulWidget {
   const HostelScreen({super.key});
 
@@ -47,8 +50,19 @@ class _HostelScreenState extends State<HostelScreen> {
   TimeOfDay? _toTime;
   List<Map<String, dynamic>> _reasonTypes = const [];
   String? _visitPlaceId;
-  bool _submitting = false;
-  String? _applyResult;
+  final SubmissionController _otpController = SubmissionController();
+  final SubmissionController _leaveController = SubmissionController();
+  final GlobalKey _tabsKey = GlobalKey();
+  bool _historyChecking = false;
+
+  static const String _leaveUncertainMessage =
+      "We couldn't confirm your submission. Please check your leave history before submitting again.";
+  static const String _leaveRejectionMessage =
+      'The server rejected the leave application. Please check your entries and try again.';
+  static const String _otpUncertainMessage =
+      "We couldn't confirm the OTP request. Please check your messages before requesting another OTP.";
+  static const String _otpRejectionMessage =
+      'OTP request was rejected. Please check your details and try again.';
 
   @override
   void initState() {
@@ -58,6 +72,8 @@ class _HostelScreenState extends State<HostelScreen> {
 
   @override
   void dispose() {
+    _otpController.dispose();
+    _leaveController.dispose();
     _addressCtrl.dispose();
     _mobileCtrl.dispose();
     _reasonCtrl.dispose();
@@ -190,40 +206,74 @@ class _HostelScreenState extends State<HostelScreen> {
   }
 
   Future<void> _generateOtp() async {
+    if (!mounted) return;
+    // Handler-level guard acquired synchronously before the first request.
+    if (!_otpController.beginSubmission()) return;
+    setState(() {});
     try {
-      final r = await _service.generateLeaveOTP();
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('OTP generated: ${asString(asMap(r)?['ReturnValue'], asString(asMap(r)?['message'], 'sent'))}'),
-          behavior: SnackBarBehavior.floating,
-        ),
+      final response = await _service.generateLeaveOTP();
+      final outcome = classifySubmissionResponse(
+        response,
+        successMessage:
+            'OTP generated. Please enter the OTP sent to your registered mobile/email.',
+        rejectionFallback: _otpRejectionMessage,
+        uncertainMessage: _otpUncertainMessage,
       );
+      _otpController.complete(outcome);
+      if (!mounted) return;
+      setState(() {});
+      _snack(outcome.message);
     } catch (e) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('OTP failed: $e'), behavior: SnackBarBehavior.floating),
+      final outcome = classifySubmissionError(
+        e,
+        rejectionFallback: _otpRejectionMessage,
+        uncertainMessage: _otpUncertainMessage,
+        unauthorizedMessage:
+            'Your session expired. Please sign in again before requesting an OTP.',
+        preDispatchMessage:
+            'Could not request an OTP. Please check your connection and try again.',
       );
+      _otpController.complete(outcome);
+      if (!mounted) return;
+      setState(() {});
+      _snack(outcome.message);
+    } finally {
+      if (_otpController.isBusy) {
+        _otpController.complete(
+          const SubmissionOutcome.uncertain(_otpUncertainMessage),
+        );
+        if (mounted) setState(() {});
+      }
     }
   }
 
   Future<void> _submitLeave() async {
+    if (!mounted) return;
+    final previousOutcome = _leaveController.outcome;
+    // Handler-level guard acquired synchronously before validation/dialogs.
+    if (!_leaveController.beginValidation()) return;
+    setState(() {});
+
+    String? validationError;
     if (_selectedLeaveType == null) {
-      _snack('Select a leave type in the Leave Info tab first.');
+      validationError = 'Select a leave type in the Leave Info tab first.';
+    } else if (_fromDate == null || _toDate == null) {
+      validationError = 'Select from and to date/time.';
+    } else if (_mobileCtrl.text.trim().isEmpty ||
+        _addressCtrl.text.trim().isEmpty) {
+      validationError = 'Enter relative mobile number and address.';
+    } else if (_reasonCtrl.text.trim().isEmpty) {
+      validationError = 'Enter reason of leaving.';
+    }
+    if (validationError != null) {
+      _leaveController.cancelValidation();
+      if (mounted) setState(() {});
+      _snack(validationError);
       return;
     }
-    if (_fromDate == null || _toDate == null) {
-      _snack('Select from and to date/time.');
-      return;
-    }
-    if (_mobileCtrl.text.trim().isEmpty || _addressCtrl.text.trim().isEmpty) {
-      _snack('Enter relative mobile number and address.');
-      return;
-    }
-    if (_reasonCtrl.text.trim().isEmpty) {
-      _snack('Enter reason of leaving.');
-      return;
-    }
+
+    // Stable snapshot of the validated values; user edits during the request
+    // cannot alter the submitted payload.
     final body = <String, dynamic>{
       'fromDate': _dateTimeStr(_fromDate, _fromTime),
       'leaveType': _selectedLeaveType,
@@ -234,31 +284,160 @@ class _HostelScreenState extends State<HostelScreen> {
       'address': _addressCtrl.text.trim(),
       'OTP': _otpCtrl.text.trim().isEmpty ? null : _otpCtrl.text.trim(),
     };
-    setState(() { _submitting = true; _applyResult = null; });
-    try {
-      final resp = await _service.insertLeaveApplication(body);
-      final map = asMap(resp);
-      String msg = asString(map?['status'], asString(map?['message']));
-      if (msg.isEmpty && map != null && map['item1'] is List && (map['item1'] as List).isNotEmpty) {
-        final first = (map['item1'] as List).first;
-        msg = first is Map ? asString(first['status'], first.toString()) : first.toString();
+
+    if (previousOutcome?.isUncertain == true) {
+      final decision = await _confirmUncertainResubmit();
+      if (!mounted) {
+        _leaveController.cancelValidation();
+        return;
       }
-      if (msg.isEmpty) msg = resp?.toString() ?? 'Submitted';
-      if (!mounted) return;
-      setState(() => _applyResult = msg);
-      _snack(msg);
-    } catch (e) {
-      if (!mounted) return;
-      setState(() => _applyResult = 'Failed: $e');
-      _snack('Submit failed: $e');
-    } finally {
-      if (mounted) setState(() => _submitting = false);
+      if (decision == _UncertainResubmitAction.checkHistory) {
+        _leaveController.cancelValidation();
+        setState(() {});
+        await _checkLeaveHistory();
+        return;
+      }
+      if (decision != _UncertainResubmitAction.submitAnyway) {
+        _leaveController.cancelValidation();
+        setState(() {});
+        return;
+      }
     }
+
+    if (!mounted || !_leaveController.startSubmission()) {
+      _leaveController.cancelValidation();
+      if (mounted) setState(() {});
+      return;
+    }
+    setState(() {});
+    try {
+      final response = await _service.insertLeaveApplication(body);
+      final outcome = classifySubmissionResponse(
+        response,
+        successMessage: 'Leave application submitted successfully.',
+        rejectionFallback: _leaveRejectionMessage,
+        uncertainMessage: _leaveUncertainMessage,
+      );
+      _leaveController.complete(outcome);
+      if (!mounted) return;
+      _applyLeaveOutcome(outcome);
+    } catch (e) {
+      final outcome = classifySubmissionError(
+        e,
+        rejectionFallback: _leaveRejectionMessage,
+        uncertainMessage: _leaveUncertainMessage,
+        unauthorizedMessage:
+            'Your session expired. Please sign in again before resubmitting.',
+        preDispatchMessage:
+            'Could not submit the leave application. Please check your connection and try again.',
+      );
+      _leaveController.complete(outcome);
+      if (!mounted) return;
+      _applyLeaveOutcome(outcome);
+    } finally {
+      if (_leaveController.isBusy) {
+        _leaveController.complete(
+          const SubmissionOutcome.uncertain(_leaveUncertainMessage),
+        );
+        if (mounted) setState(() {});
+      }
+    }
+  }
+
+  void _applyLeaveOutcome(SubmissionOutcome outcome) {
+    if (!mounted) return;
+    if (outcome.isSuccess) {
+      setState(_clearLeaveForm);
+      _snack(outcome.message);
+      _refreshLeaveRecordsAfterSuccess();
+      return;
+    }
+    // Rejection and uncertain outcomes always preserve the entered form.
+    setState(() {});
+    _snack(outcome.message);
+  }
+
+  void _clearLeaveForm() {
+    _addressCtrl.clear();
+    _mobileCtrl.clear();
+    _reasonCtrl.clear();
+    _otpCtrl.clear();
+    _fromDate = null;
+    _toDate = null;
+    _fromTime = null;
+    _toTime = null;
+    _visitPlaceId = null;
+  }
+
+  Future<void> _refreshLeaveRecordsAfterSuccess() async {
+    try {
+      final records = await _service.fetchLeaveRecords(forceRefresh: true);
+      if (!mounted) return;
+      setState(() => _records = records);
+    } catch (_) {
+      // Submission success is already confirmed; history refresh is best effort.
+    }
+  }
+
+  Future<void> _checkLeaveHistory() async {
+    if (_historyChecking || !mounted) return;
+    final tabContext = _tabsKey.currentContext;
+    final tabs =
+        tabContext == null ? null : DefaultTabController.maybeOf(tabContext);
+    setState(() => _historyChecking = true);
+    try {
+      // Fresh read-only history retrieval; never submits an application.
+      final records = await _service.fetchLeaveRecords(forceRefresh: true);
+      if (!mounted) return;
+      setState(() {
+        _records = records;
+        _historyChecking = false;
+      });
+      tabs?.animateTo(1);
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _historyChecking = false);
+      _snack('Could not load leave history. Please try again.');
+    }
+  }
+
+  Future<_UncertainResubmitAction?> _confirmUncertainResubmit() {
+    return showDialog<_UncertainResubmitAction>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Previous submission unconfirmed'),
+        content: const Text(
+          'Your previous leave application could not be confirmed. Submitting '
+          'again may create a duplicate application. Check your leave history '
+          'first, or submit again deliberately.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('Cancel'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(ctx)
+                .pop(_UncertainResubmitAction.checkHistory),
+            child: const Text('Check leave history'),
+          ),
+          TextButton(
+            onPressed: () =>
+                Navigator.of(ctx).pop(_UncertainResubmitAction.submitAnyway),
+            child: const Text('Submit anyway'),
+          ),
+        ],
+      ),
+    );
   }
 
   void _snack(String msg) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
+    final messenger = ScaffoldMessenger.of(context);
+    // Replace any stale outcome message so repeated taps or a newer outcome
+    // never stack duplicate SnackBars.
+    messenger.clearSnackBars();
+    messenger.showSnackBar(
       SnackBar(content: Text(msg), behavior: SnackBarBehavior.floating),
     );
   }
@@ -276,6 +455,7 @@ class _HostelScreenState extends State<HostelScreen> {
     return DefaultTabController(
       length: 5,
       child: SubPageScaffold(
+        key: _tabsKey,
         title: 'Hostel & Leave',
         child: Column(
           children: [
@@ -594,7 +774,23 @@ class _HostelScreenState extends State<HostelScreen> {
                     ),
                   ),
                   const SizedBox(width: 8),
-                  TextButton(onPressed: _generateOtp, child: const Text('Generate OTP')),
+                  TextButton(
+                    onPressed: _otpController.isBusy ? null : _generateOtp,
+                    child: _otpController.isBusy
+                        ? const Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              SizedBox(
+                                width: 14,
+                                height: 14,
+                                child: CircularProgressIndicator(strokeWidth: 2),
+                              ),
+                              SizedBox(width: 6),
+                              Text('Generate OTP'),
+                            ],
+                          )
+                        : const Text('Generate OTP'),
+                  ),
                 ],
               ),
               const SizedBox(height: AppSpacing.lg),
@@ -602,16 +798,46 @@ class _HostelScreenState extends State<HostelScreen> {
                 width: double.infinity,
                 height: 46,
                 child: ElevatedButton(
-                  onPressed: _submitting ? null : _submitLeave,
-                  child: _submitting
+                  onPressed: _leaveController.isBusy ? null : _submitLeave,
+                  child: _leaveController.isBusy
                       ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
                       : Text('Submit Leave Application',
                           style: AppTextStyles.buttonLabel.copyWith(color: Colors.white)),
                 ),
               ),
-              if (_applyResult != null) ...[
+              if (_leaveController.outcome != null) ...[
                 const SizedBox(height: 8),
-                Text(_applyResult!, style: AppTextStyles.caption.copyWith(color: AppColors.textPrimary)),
+                Text(
+                  _leaveController.outcome!.message,
+                  style: AppTextStyles.caption.copyWith(
+                    color: _leaveController.outcome!.isSuccess
+                        ? AppColors.success
+                        : _leaveController.outcome!.isUncertain
+                            ? AppColors.warning
+                            : AppColors.error,
+                  ),
+                ),
+                if (_leaveController.outcome!.isUncertain) ...[
+                  const SizedBox(height: 4),
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: TextButton(
+                      onPressed: _historyChecking ? null : _checkLeaveHistory,
+                      style: TextButton.styleFrom(
+                        padding: EdgeInsets.zero,
+                        minimumSize: const Size(0, 36),
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      ),
+                      child: _historyChecking
+                          ? const SizedBox(
+                              width: 16,
+                              height: 16,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Text('Check leave history'),
+                    ),
+                  ),
+                ],
               ],
               if (dark) const SizedBox.shrink(),
             ],

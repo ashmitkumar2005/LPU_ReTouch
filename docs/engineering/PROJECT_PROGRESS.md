@@ -1,11 +1,12 @@
 # PROJECT PROGRESS — LPU ReTouch architectural stabilization (24 phases)
 
-Last updated: **Phase 05A HTTP retry policy complete (automated + physical-device verification, 2026-12-21)**.
+Last updated: **Phase 05B.1 submission safety foundation + hostel/OTP integration complete (automated + physical-device preview verification, 2026-12-21)**.
 Phase 01 baseline commit: `b79d7ccc8a175350f072e451f02569f6c0c88d88` (branch `main`, tracked tree clean at that point).
 Phase 04A/04B base commit: `cbbb58fa3dcfd09a348618b50a283720a5f60e16`. Phase 04C reviewed base
 commit: `abd38919bf82adaf31b19d20ca9596671d35936b`; Phase 04C is committed at
-`39d77fe0c4a0f7440a849fdd15a54f9e61d53` (latest local commit). Phase 05A changes are uncommitted
-in the working tree on top of that commit.
+`39d77fe0c4a0f7440a849fdd15a54f9e61d53`. Phase 05A is committed at
+`4435c5a99f90ffd2c0f8b4ba582fad7a27eac69a` (latest local commit). Phase 05B.1 changes are
+uncommitted in the working tree on top of that commit.
 Authoritative reference for all future phases: this `docs/engineering/` directory.
 
 **Rule for future agents:** update this file at the end of every phase; preserve existing
@@ -18,15 +19,17 @@ or tests. Make minimal targeted edits consistent with surrounding code. Run `flu
 ## Status checklist
 
 Legend: `[x]` complete · `[~]` in progress · `[ ]` not started · `[!]` blocked.
-Phases 01–04C are complete. Phase 05A made HTTP retries explicit and safe: only verified
-side-effect-free reads may retry transient transport failures, while mutations, authentication
-requests, side-effecting GETs, read-shaped POSTs and unknown operations never retry. Phase 04C
-hardened stale-fallback eligibility, separated cache persistence failures from network success,
-strengthened schedule response validation and verified account/session safety with automated
-tests plus corrected on-device checks; the predecessor Phase 04B preview checks remain historical
-and Phase 04C completed its pending corrected sensitive-domain check on the Xiaomi device. Phase
-05B (UI double-tap prevention) has not started. Do not begin Phase 05B or Phase 06 without
-explicit instruction.
+Phases 01–04C and Phase 05A are complete. Phase 05A made HTTP retries explicit and safe: only
+verified side-effect-free reads may retry transient transport failures, while mutations,
+authentication requests, side-effecting GETs, read-shaped POSTs and unknown operations never
+retry. Phase 04C hardened stale-fallback eligibility, separated cache persistence failures from
+network success, strengthened schedule response validation and verified account/session safety
+with automated tests plus corrected on-device checks; the predecessor Phase 04B preview checks
+remain historical and Phase 04C completed its pending corrected sensitive-domain check on the
+Xiaomi device. Phase 05B.1 added the reusable per-operation submission safety foundation and
+integrated it into hostel OTP generation and leave application submission; Phase 05B.2–05B.4
+(remaining UI submission/double-tap scope) and Phase 06 have not started. Do not begin Phase
+05B.2–05B.4 or Phase 06 without explicit instruction.
 
 - [x] **01 Project baseline** — COMPLETE
 - [x] **02 Demo data removal** — COMPLETE
@@ -35,7 +38,8 @@ explicit instruction.
 - [x] **04B Stale-data fallback and offline schedule recovery** — COMPLETE (automated + partial physical-device verification historically; corrected pending device check completed in Phase 04C)
 - [x] **04C Cache correctness hardening** — COMPLETE (automated + physical-device verification)
 - [x] **05A HTTP retry policy** — COMPLETE (automated + physical-device verification)
-- [ ] **05B HTTP retry safety follow-up (UI double-tap prevention)** — PENDING
+- [x] **05B.1 Submission safety foundation + hostel/OTP integration** — COMPLETE (automated + physical-device preview verification)
+- [ ] **05B HTTP retry safety follow-up (remaining UI double-tap prevention: 05B.2–05B.4)** — NOT STARTED
 - [ ] 06 Authentication concurrency
 - [ ] 07 Credential and account isolation
 - [ ] 08 Request deduplication
@@ -868,13 +872,112 @@ documentation (`PROJECT_PROGRESS.md`, `02_ISSUE_REGISTER.md`, `04_TEST_BASELINE.
 `test/http_retry_policy_test.dart`, remove `07_HTTP_RETRY_POLICY.md` and revert the Phase 05A
 doc sections. No dependency, cache/schema, golden or API-contract change is involved.
 
-## Phase 05B — HTTP retry safety follow-up (NOT STARTED)
+## Phase 05B.1 — Submission safety foundation + hostel/OTP integration (COMPLETE; automated + physical-device preview verification 2026-12-21)
 
-- **Status:** pending explicit instruction; Phase 05A is complete and no Phase 05B work was
-  started.
-- **Scope:** UI-level double-tap prevention and any caller-level cancellation/retry UX follow-up
-  for user-initiated mutations/requests. The HTTP retry loop and mutation replay protection from
-  finding D are already addressed in Phase 05A; see `07_HTTP_RETRY_POLICY.md`.
+**Scope executed:** built the reusable `lib/core/submission/` foundation and integrated it only
+into `HostelScreen` OTP generation and leave application submission. Phase 05B.2–05B.4 screens
+(quiz, attendance, fees, visitor pass, laundry/mess, RMS, BackToBasics, feedback, etc.) remain
+untouched and not started. No HTTP retry engine, auth/session concurrency, cache, dependency,
+navigation, theme, API contract or golden change was introduced.
+
+**Implementation changes:**
+- `lib/core/submission/submission_state.dart` (new): `SubmissionStatus { idle, validating,
+  submitting, succeeded, rejected, uncertain }`.
+- `lib/core/submission/submission_controller.dart` (new): per-operation `SubmissionController`
+  with synchronous `beginSubmission()`, `beginValidation()`, `cancelValidation()`,
+  `startSubmission()`, `complete(outcome)`, `release()`, `reset()` and guarded `run()`;
+  independent instances (no global queue), no new dependencies/state framework, disposal-safe
+  no-ops/no notifications after dispose, and safety completion of an unexpectedly busy guard.
+- `lib/core/submission/submission_outcome.dart` (new): immutable `SubmissionOutcome`
+  (`confirmedSuccess`, `confirmedRejection`, `uncertain`, `preDispatchFailure`);
+  `classifySubmissionResponse()` and `classifySubmissionError()`. Explicit success markers are
+  required; empty/list/malformed/message-only/unknown responses are uncertain; explicit
+  rejection/HTTP 4xx with safe scalar message is rejection; timeout/connection/unknown/cancel/
+  decode/HTTP 5xx/other errors are uncertain; local missing-credential/token failures are
+  pre-dispatch failures; no raw payload/exception text or `response.toString() ?? 'Submitted'`
+  fallback remains. Response shapes for `GenerateLeaveOTP` and `InsertLeaveApplication` are not
+  documented in `docs/OFFICIAL_API_INVENTORY.md`; classification is conservative and this
+  limitation is documented in `08_SUBMISSION_SAFETY.md`.
+- `lib/screens/hostel_screen.dart`: OTP handler now acquires a synchronous guard before the
+  request, disables the button with inline progress while pending, uses `RequestPolicy.noRetry`
+  service path and sanitized generic messages, never shows raw OTP/response/exception text and
+  never auto-retries timeout. Leave handler acquires validation guard before validation/dialogs
+  and request, snapshots the validated payload/date formatting unchanged, disables Submit with
+  spinner while busy, preserves input on rejection/uncertain/pre-dispatch failure, clears only
+  confirmed success and refreshes records best-effort. Uncertain outcomes show the required
+  message and Check leave history action; deliberate resubmission opens a duplicate-risk dialog
+  (Cancel / Check leave history / Submit anyway). Check leave history uses existing read-only
+  forced `fetchLeaveRecords`, switches to Records via `_tabsKey`/`DefaultTabController`, does not
+  submit or match automatically and does not permanently lock the form. `_snack()` replaces
+  stale SnackBars to avoid duplicates; controllers are disposed and all awaits are `mounted`-
+  guarded.
+- `test/submission_controller_test.dart` (new, 10 unit tests) and
+  `test/hostel_submission_test.dart` (new, 25 widget tests): synthetic fixtures/fake Dio
+  transport exercising the real screen/service/controller path, including all 35 enumerated
+  scenarios 01–35 (rapid consecutive taps, disabled/loading, timeout no auto-retry, rejection
+  correction, ambiguous/empty/malformed/unknown responses, read-only history recovery,
+  duplicate-risk dialog Cancel/Submit anyway, pre-dispatch safe retry, rebuild/navigation
+  lifecycle, raw-detail privacy) plus isolated temporary Hive cache setup.
+
+**Automated verification (baseline -> current):**
+- Baseline before Phase 05B.1: `flutter test` **286 passed / 0 failed / 0 skipped**, 19 files;
+  `flutter analyze` **0 errors / 25 warnings / 323 info = 348**.
+- After Phase 05B.1: `flutter test` **321 passed / 0 failed / 0 skipped**, **21 files** (+35
+  new tests: 10 unit + 25 widget); targeted new files **35 passed**; existing
+  `http_retry_policy_test.dart` (51), `production_schedule_cache_test.dart` (7) and
+  `offline_schedule_fallback_test.dart` (46) = **104 passed**; both existing goldens pass
+  unchanged; `flutter analyze` **0 errors / 25 warnings / 323 info = 348** (unchanged).
+
+**Physical-device preview verification — COMPLETE (2026-12-21):** On Xiaomi `23027RAD4I`
+(Android 15/API 35, serial `ca4e432b`, 1080×2400), isolated preview package
+`com.lputouch.lpu_touch_p05b1` (separate applicationId, fake in-process Dio transport, synthetic
+credentials/cache/form values; no live API/OTP/submission) exercised the real screen/services.
+Checks passed: foundation controller guard/dispose/classification bootstrap; six rapid OTP taps
+with delayed fake response -> exactly 1 `GenerateLeaveOTP` request; OTP timeout -> uncertain
+copy, restored button, no auto-retry; filled synthetic leave form + six rapid Submit taps with
+delayed fake `receiveTimeout` -> exactly 1 `InsertLeaveApplication` request, uncertain copy,
+preserved fields/dates; Check leave history -> only `GetLeaveRecord`, Records tab shows synthetic
+Pending record, no POST; returning to Apply preserves form; Submit again -> duplicate-risk dialog
+with no request; Cancel -> no request/preserved input; deliberate Submit anyway -> exactly 1
+second fake POST, success message, form cleared and history refreshed; no checked
+Flutter/FATAL errors. Preview package uninstalled, temporary preview files/artifacts and
+`/sdcard` dumps removed, device "Install via USB" toggle restored off; real
+`com.lputouch.lpu_touch` package/data was untouched. Full evidence/limitations:
+`08_SUBMISSION_SAFETY.md`.
+
+**Remaining limitations / deferred work:**
+- Only hostel OTP/leave is integrated; remaining user-initiated submission screens are not
+  started (05B.2–05B.4) and require explicit instruction. No global queue/repository/dedup/state
+  framework exists (later phases).
+- Response shapes for the two hostel endpoints are undocumented in the repository inventory;
+  message-only/unknown successful-looking responses show uncertain by design. No live probing
+  or invented fields.
+- In-memory outcome only (no persistence across screen/app restart); no idempotency keys or
+  server-side duplicate detection; no automatic retry/history matching/polling; pre-dispatch
+  classification limited to known local credential/token errors.
+- Synthetic debug preview only; not a live production API or release build.
+
+**Files changed/created (Phase 05B.1):** modified `lib/screens/hostel_screen.dart`; created
+`lib/core/submission/{submission_state.dart, submission_controller.dart,
+submission_outcome.dart}`, `test/{submission_controller_test.dart, hostel_submission_test.dart}`,
+and `docs/engineering/08_SUBMISSION_SAFETY.md`; updated `PROJECT_PROGRESS.md`,
+`02_ISSUE_REGISTER.md`, `04_TEST_BASELINE.md`.
+
+**Rollback:** restore `lib/screens/hostel_screen.dart` to `HEAD` (`4435c5a`), delete
+`lib/core/submission/`, both new test files and `docs/engineering/08_SUBMISSION_SAFETY.md`, and
+revert the Phase 05B.1 doc sections; no dependency/schema/cache/golden/device migration needed.
+
+## Phase 05B — HTTP retry safety follow-up (05B.1 COMPLETE; 05B.2–05B.4 NOT STARTED)
+
+
+- **Status:** 05B.1 is complete (submission safety foundation + hostel/OTP integration; see
+  `08_SUBMISSION_SAFETY.md`). Phases 05B.2–05B.4 remain **not started** pending explicit
+  instruction; do not proceed automatically.
+- **Remaining scope:** apply the documented per-operation submission safety migration checklist
+  to the remaining user-initiated mutation/side-effecting-request screens (quiz, attendance,
+  fee, visitor pass, laundry/mess, RMS, BackToBasics, feedback, etc. as explicitly assigned).
+  The HTTP retry loop and mutation replay protection from finding D are already addressed in
+  Phase 05A; see `07_HTTP_RETRY_POLICY.md`.
 
 ## Phase 06 — Authentication concurrency (NOT STARTED)
 
@@ -1115,15 +1218,15 @@ doc sections. No dependency, cache/schema, golden or API-contract change is invo
 ## Handoff protocol for next agent
 
 1. Read `docs/engineering/00_PROJECT_BASELINE.md`, `02_ISSUE_REGISTER.md`, and this file.
-2. Verify git state: `git status --porcelain`. Phase 05A changes are uncommitted on `main` on top
-   of `39d77fe0c4a0f7440a849fdd15a54f9e61d53` (the Phase 04C commit and reviewed base for Phase
-   05A). Preserve unrelated untracked files; do not reset/clean.
+2. Verify git state: `git status --porcelain`. Phase 05A is committed at
+   `4435c5a99f90ffd2c0f8b4ba582fad7a27eac69a` on `main`; Phase 05B.1 changes are uncommitted in
+   the working tree on top of that commit. Preserve unrelated untracked files; do not reset/clean.
 3. Re-run `flutter analyze` and `flutter test` before changes and record counts (current
-   baseline after Phase 05A: 0 errors / 25 warnings / 323 info = 348; 286 pass across 19 files).
-   Phase 04A physical verification is complete; Phase 04B historical device checks are partial;
-   Phase 04C completed the corrected pending expired-announcement/no-fallback and cache-write
-   checks on device. Phase 05A physical verification is complete (see
-   `07_HTTP_RETRY_POLICY.md`). Phase 05B has not started; do not begin it without instruction.
+   baseline after Phase 05B.1: 0 errors / 25 warnings / 323 info = 348; 321 pass across 21 files).
+   Phase 04A/05A/05B.1 physical verification is complete (Phase 04B historical checks partial;
+   Phase 04C corrected pending checks completed on device). Phase 05B.2–05B.4 have not started;
+   do not begin them without explicit instruction. See `08_SUBMISSION_SAFETY.md` for the current
+   foundation and migration checklist.
 4. Execute only the next explicitly approved phase; keep changes minimal; add tests in the same
    phase for the matrix in `04_TEST_BASELINE.md`; update `PROJECT_PROGRESS.md` and relevant docs.
 5. If device measurements are needed, ensure the Xiaomi 23027RAD4I is unlocked and awake; use a

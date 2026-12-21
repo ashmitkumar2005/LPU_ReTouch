@@ -6,6 +6,48 @@ Severity: **S1** critical data/session risk · **S2** high user-visible defect �
 
 ---
 
+## Phase 05B.1 update — Submission safety foundation + hostel/OTP integration (2026-12-21, implementation/automated/physical verification complete)
+
+Phase 05B.1 addresses the UI double-tap / unsafe-submission follow-up to finding **D** for
+`HostelScreen` OTP generation and leave application submission only. It adds the reusable
+per-operation `lib/core/submission/` foundation (`SubmissionController`, `SubmissionStatus`,
+`SubmissionOutcome`, response/error classifiers) with synchronous handler-level guards, no
+global queue, independent operations, disposal safety and no new dependencies/state frameworks.
+The hostel screen now guards OTP and leave handlers before the first async step, disables the
+action controls while pending, snapshots the validated leave payload unchanged, and no longer
+places raw exceptions, raw OTPs/payloads or `response?.toString() ?? 'Submitted'` fallbacks in
+the UI. Confirmed success requires an explicit success marker; explicit rejection preserves
+input and allows correction; timeout/connection loss/5xx/empty/malformed/message-only/unknown
+responses are classified uncertain and never auto-retried. Uncertain leave resubmission requires
+a duplicate-risk confirmation; Cancel and Check leave history never submit, and Check leave
+history is a fresh read-only existing-history retrieval that switches to Records. Pre-dispatch
+local credential/token failures remain safely retryable. OTP generation remains
+`RequestPolicy.noRetry` (1 attempt), and leave POST remains a single-attempt mutation.
+
+Response-shape limitation: `docs/OFFICIAL_API_INVENTORY.md` documents the leave request body and
+lists `GenerateLeaveOTP`, but does not document verified response shapes for either endpoint.
+No fields or responses were invented; message-only/unknown shapes are therefore conservatively
+classified uncertain. The classification matrix, state transitions, limitations, rollback and
+migration checklist for 05B.2–05B.4 are in `08_SUBMISSION_SAFETY.md`.
+
+Verification: **35 new tests** (`test/submission_controller_test.dart` 10 unit tests,
+`test/hostel_submission_test.dart` 25 widget tests using the real screen/services with a fake
+Dio transport, synthetic fixtures and isolated temporary Hive); full suite **321 passed / 0
+failed / 0 skipped**, **21 files** (baseline 286/19); targeted existing retry/cache suites **104
+passed**; analyzer unchanged at **0 errors / 25 warnings / 323 info = 348**; both goldens
+unchanged. Physical-device preview verification **complete** on Xiaomi `23027RAD4I` (Android
+15/API 35, serial `ca4e432b`) with isolated package `com.lputouch.lpu_touch_p05b1`, fake
+transport and synthetic data: rapid OTP/leave taps each produced one request; OTP/leave timeout
+showed the uncertain copy with no auto-retry; form/dates preserved; Check leave history made
+only a read-only record fetch and switched tabs; uncertain resubmission dialog warned of
+duplicates, Cancel preserved input and made no request, Submit anyway sent one deliberate request
+and success cleared the form; preview package uninstalled, artifacts removed and real
+`com.lputouch.lpu_touch` untouched. Remaining UI submission screens (quiz, attendance, fee,
+visitor, laundry/mess, RMS, BackToBasics, feedback, etc.) are **not started** and remain for
+explicitly authorized 05B.2–05B.4 work; do not begin them automatically.
+
+---
+
 ## Phase 05A update — HTTP retry safety (2026-12-21, implementation/automated/physical verification complete)
 
 Finding **D (S1) is resolved**. `ApiClient` now uses an explicit `RequestPolicy`
