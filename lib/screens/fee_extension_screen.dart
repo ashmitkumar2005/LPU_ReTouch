@@ -1,5 +1,8 @@
 import 'package:flutter/material.dart';
 
+import '../core/submission/finance/finance_safety.dart';
+import '../core/submission/submission_controller.dart';
+import '../core/submission/submission_outcome.dart';
 import '../core/theme/app_text_styles.dart';
 import '../core/theme/design_tokens.dart';
 import '../models/fee_models.dart';
@@ -11,6 +14,8 @@ import '../widgets/error_retry_widget.dart';
 import '../widgets/neumorphic_surface.dart';
 import '../widgets/shimmer_loading.dart';
 import '../widgets/sub_page_scaffold.dart';
+
+enum _ExtensionUncertainAction { cancel, checkRecords, continueAnyway }
 
 /// Fee date extension — mobileapi `/api/FeeExt/*` (Bearer NToken):
 ///  - GetFeeExtensionCategory → `[{id, name}]`
@@ -33,9 +38,11 @@ class _FeeExtensionScreenState extends State<FeeExtensionScreen> {
   final TextEditingController _regNoCtrl = TextEditingController();
   final TextEditingController _reasonCtrl = TextEditingController();
 
+  final SubmissionController _submitController = SubmissionController();
+  final SubmissionController _consentController = SubmissionController();
+
   bool _loading = true;
   bool _searching = false;
-  bool _submitting = false;
   String? _error;
 
   List<FeeExtensionCategory> _categories = const [];
@@ -49,18 +56,34 @@ class _FeeExtensionScreenState extends State<FeeExtensionScreen> {
   int _feeIndex = 0;
   DateTime _feeExtDate = DateTime.now();
   String? _lastMessage;
+  SubmissionOutcomeKind? _lastKind;
+  String? _pendingConsentId;
+
+  final Set<String> _submittedExtensionKeys = {};
+  final Set<String> _confirmedConsentIds = {};
+  int _searchGeneration = 0;
 
   @override
   void initState() {
     super.initState();
+    _submitController.addListener(_onControllerChanged);
+    _consentController.addListener(_onControllerChanged);
     _init();
   }
 
   @override
   void dispose() {
+    _submitController.removeListener(_onControllerChanged);
+    _consentController.removeListener(_onControllerChanged);
+    _submitController.dispose();
+    _consentController.dispose();
     _regNoCtrl.dispose();
     _reasonCtrl.dispose();
     super.dispose();
+  }
+
+  void _onControllerChanged() {
+    if (mounted) setState(() {});
   }
 
   static String _fmtDate(DateTime d) =>
@@ -77,8 +100,7 @@ class _FeeExtensionScreenState extends State<FeeExtensionScreen> {
       Future<T?> safe<T>(Future<T> Function() f) async {
         try {
           return await f();
-        } catch (e) {
-          debugPrint('[FEE_EXT] partial failure: $e');
+        } catch (_) {
           return null;
         }
       }
@@ -98,22 +120,25 @@ class _FeeExtensionScreenState extends State<FeeExtensionScreen> {
       });
 
       await _search(_regNoCtrl.text.trim());
-    } catch (e) {
+    } catch (_) {
       if (!mounted) return;
-      setState(() { _error = e.toString(); _loading = false; });
+      setState(() {
+        _error = 'Could not load fee extension data. Please try again.';
+        _loading = false;
+      });
     }
   }
 
-  Future<void> _search(String regNo) async {
+  Future<bool> _search(String regNo) async {
     final reg = regNo.trim();
-    if (reg.isEmpty) return;
+    if (reg.isEmpty) return false;
+    final generation = ++_searchGeneration;
     if (mounted) setState(() { _searching = true; _error = null; });
     try {
       Future<T?> safe<T>(Future<T> Function() f) async {
         try {
           return await f();
-        } catch (e) {
-          debugPrint('[FEE_EXT] search failure: $e');
+        } catch (_) {
           return null;
         }
       }
@@ -125,18 +150,30 @@ class _FeeExtensionScreenState extends State<FeeExtensionScreen> {
         safe(() => _service.fetchFeeExtensionRecords(reg)),
       ]);
 
-      if (!mounted) return;
+      if (!mounted || generation != _searchGeneration) return false;
+      final anySuccess = results.any((r) => r != null);
       setState(() {
-        _details = results[0] as FeeExtStudentDetails?;
-        _balances = (results[1] as List<FeeExtBalanceRow>?) ?? const [];
-        _schedule = (results[2] as List<FeeExtScheduleRow>?) ?? const [];
-        _records = (results[3] as List<FeeExtRecordRow>?) ?? const [];
+        if (results[0] != null) _details = results[0] as FeeExtStudentDetails?;
+        if (results[1] != null) {
+          _balances = (results[1] as List<FeeExtBalanceRow>?) ?? const [];
+        }
+        if (results[2] != null) {
+          _schedule = (results[2] as List<FeeExtScheduleRow>?) ?? const [];
+        }
+        if (results[3] != null) {
+          _records = (results[3] as List<FeeExtRecordRow>?) ?? const [];
+        }
         if (_feeIndex >= _balances.length) _feeIndex = 0;
         _searching = false;
       });
-    } catch (e) {
-      if (!mounted) return;
-      setState(() { _error = e.toString(); _searching = false; });
+      return anySuccess;
+    } catch (_) {
+      if (!mounted || generation != _searchGeneration) return false;
+      setState(() {
+        _error = 'Could not load fee extension requests. Please try again.';
+        _searching = false;
+      });
+      return false;
     }
   }
 
@@ -154,71 +191,276 @@ class _FeeExtensionScreenState extends State<FeeExtensionScreen> {
     if (picked != null && mounted) setState(() => _feeExtDate = picked);
   }
 
+  Future<_ExtensionUncertainAction> _showUncertainDialog() async {
+    final result = await showDialog<_ExtensionUncertainAction>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Previous submission unconfirmed'),
+        content: const Text(
+          'Your previous fee extension action could not be verified. Submitting '
+          'again may create a duplicate request. Check your fee extension requests '
+          'first, or submit anyway.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, _ExtensionUncertainAction.cancel),
+            child: const Text('Cancel'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, _ExtensionUncertainAction.checkRecords),
+            child: const Text('Check requests'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, _ExtensionUncertainAction.continueAnyway),
+            child: const Text('Submit anyway'),
+          ),
+        ],
+      ),
+    );
+    return result ?? _ExtensionUncertainAction.cancel;
+  }
+
+  Future<void> _checkRequests(String reg) async {
+    final ok = await _search(reg);
+    if (!mounted) return;
+    _snack(ok
+        ? 'Fee extension requests refreshed.'
+        : "Couldn't refresh fee extension requests. Please try again later.");
+  }
+
   Future<void> _submit() async {
+    if (!mounted) return;
+    final controller = _submitController;
+    final previous = controller.outcome;
+    if (!controller.beginValidation()) return;
+
     final reg = _regNoCtrl.text.trim();
     final reason = _reasonCtrl.text.trim();
     if (reg.isEmpty) {
+      controller.cancelValidation();
       _snack('Enter registration number.');
       return;
     }
     if (_categoryId == null || _categoryId!.isEmpty) {
+      controller.cancelValidation();
       _snack('Select a category.');
       return;
     }
     if (_balances.isEmpty) {
+      controller.cancelValidation();
       _snack('No fee head / account code available to apply for.');
       return;
     }
+    if (_feeIndex >= _balances.length) {
+      controller.cancelValidation();
+      _snack('Select a valid fee head.');
+      return;
+    }
     if (reason.isEmpty) {
+      controller.cancelValidation();
       _snack('Write your reason.');
       return;
     }
 
     final head = _balances[_feeIndex];
-    setState(() { _submitting = true; _lastMessage = null; });
+    final categorySnapshot = _categoryId!;
+    final dateSnapshot = _fmtDate(_feeExtDate);
+    final feeAccountCodeSnapshot = head.feeAccountCode;
+    final termSnapshot = head.term;
+    final keySnapshot =
+        '$reg|$dateSnapshot|$feeAccountCodeSnapshot|$termSnapshot|$reason|$categorySnapshot';
+
+    if (_submittedExtensionKeys.contains(keySnapshot)) {
+      controller.cancelValidation();
+      _snack(
+        'This fee extension request was already submitted. Check your fee extension requests before submitting again.',
+      );
+      return;
+    }
+
+    if (previous?.isUncertain == true) {
+      final action = await _showUncertainDialog();
+      if (!mounted) {
+        controller.cancelValidation();
+        return;
+      }
+      if (action == _ExtensionUncertainAction.cancel) {
+        controller.cancelValidation();
+        return;
+      }
+      if (action == _ExtensionUncertainAction.checkRecords) {
+        controller.cancelValidation();
+        await _checkRequests(reg);
+        return;
+      }
+    }
+
+    if (!controller.startSubmission()) return;
+
+    SubmissionOutcome outcome;
     try {
       final resp = await _service.submitFeeExtension(
         regNo: reg,
-        feeExtDate: _fmtDate(_feeExtDate),
-        feeAccountCode: head.feeAccountCode,
-        termId: head.term,
+        feeExtDate: dateSnapshot,
+        feeAccountCode: feeAccountCodeSnapshot,
+        termId: termSnapshot,
         reason: reason,
-        category: _categoryId!,
+        category: categorySnapshot,
       );
-      final map = asMap(resp);
-      final msg = asString(map?['message'], asString(map?['Message'], 'Submitted'));
-      if (!mounted) return;
-      setState(() { _lastMessage = msg; });
-      _snack(msg);
-      await _search(reg);
+      outcome = classifyFinanceResponse(
+        resp,
+        successMessage: kFeeExtensionSuccessMessage,
+        rejectionFallback: kFeeExtensionRejectionFallback,
+        uncertainMessage: kFeeExtensionUncertainMessage,
+      );
     } catch (e) {
-      _snack('Submit failed: $e');
-    } finally {
-      if (mounted) setState(() => _submitting = false);
+      outcome = classifyFinanceError(
+        e,
+        rejectionFallback: kFeeExtensionRejectionFallback,
+        uncertainMessage: kFeeExtensionUncertainMessage,
+      );
+    }
+    if (controller.isBusy) controller.complete(outcome);
+    if (!mounted) return;
+
+    setState(() {
+      _lastMessage = outcome.message;
+      _lastKind = outcome.kind;
+    });
+
+    if (!outcome.isSuccess) {
+      _snack(outcome.message);
+      return;
+    }
+
+    _submittedExtensionKeys.add(keySnapshot);
+    _snack(outcome.message);
+
+    if (_regNoCtrl.text.trim() == reg) {
+      final refreshed = await _search(reg);
+      if (!mounted) return;
+      if (!refreshed) {
+        const partialMessage =
+            'Fee extension request submitted successfully, but requests could not be refreshed. Pull to refresh to check the completed stage.';
+        setState(() {
+          _lastMessage = partialMessage;
+          _lastKind = SubmissionOutcomeKind.confirmedSuccess;
+        });
+        _snack(partialMessage);
+      }
     }
   }
 
   Future<void> _consent(String feeExtensionId) async {
+    if (!mounted) return;
+    final controller = _consentController;
+    final previous = controller.outcome;
+    if (!controller.beginValidation()) return;
+
+    final id = feeExtensionId.trim();
+    if (id.isEmpty) {
+      controller.cancelValidation();
+      _snack('No fee extension request is available to confirm.');
+      return;
+    }
+    final eligible =
+        _records.any((r) => r.requestId == id && r.approvalStatus.isEmpty);
+    if (!eligible) {
+      controller.cancelValidation();
+      _snack('This fee extension request is no longer awaiting confirmation.');
+      return;
+    }
+    if (_confirmedConsentIds.contains(id)) {
+      controller.cancelValidation();
+      _snack('This extension request is already confirmed.');
+      return;
+    }
+
+    final regSnapshot = _regNoCtrl.text.trim();
+    if (previous?.isUncertain == true) {
+      final action = await _showUncertainDialog();
+      if (!mounted) {
+        controller.cancelValidation();
+        return;
+      }
+      if (action == _ExtensionUncertainAction.cancel) {
+        controller.cancelValidation();
+        return;
+      }
+      if (action == _ExtensionUncertainAction.checkRecords) {
+        controller.cancelValidation();
+        await _checkRequests(regSnapshot);
+        return;
+      }
+    }
+
+    if (!controller.startSubmission()) return;
+    setState(() => _pendingConsentId = id);
+
+    SubmissionOutcome outcome;
     try {
-      final resp = await _service.updateFeeExtensionConsent(feeExtensionId);
-      final map = asMap(resp);
-      _snack(asString(map?['message'], asString(map?['Message'], 'Saved')));
-      await _search(_regNoCtrl.text.trim());
+      final resp = await _service.updateFeeExtensionConsent(id);
+      outcome = classifyFinanceResponse(
+        resp,
+        successMessage: kFeeExtensionConsentSuccessMessage,
+        rejectionFallback: kFeeExtensionConsentRejectionFallback,
+        uncertainMessage: kFeeExtensionConsentUncertainMessage,
+      );
     } catch (e) {
-      _snack('Failed: $e');
+      outcome = classifyFinanceError(
+        e,
+        rejectionFallback: kFeeExtensionConsentRejectionFallback,
+        uncertainMessage: kFeeExtensionConsentUncertainMessage,
+      );
+    }
+    if (controller.isBusy) controller.complete(outcome);
+    if (!mounted) return;
+
+    setState(() => _pendingConsentId = null);
+    _snack(outcome.message);
+
+    if (!outcome.isSuccess) return;
+
+    _confirmedConsentIds.add(id);
+    if (_regNoCtrl.text.trim() == regSnapshot) {
+      final refreshed = await _search(regSnapshot);
+      if (!mounted) return;
+      if (!refreshed) {
+        _snack(
+          '$kFeeExtensionConsentSuccessMessage Requests could not be refreshed; pull to refresh to check the completed stage.',
+        );
+      }
     }
   }
 
   void _snack(String msg) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
+    final messenger = ScaffoldMessenger.of(context);
+    messenger.clearSnackBars();
+    messenger.showSnackBar(
       SnackBar(content: Text(msg), behavior: SnackBarBehavior.floating),
     );
+  }
+
+  Color _outcomeColor(SubmissionOutcomeKind? kind) {
+    switch (kind) {
+      case SubmissionOutcomeKind.confirmedSuccess:
+        return AppColors.success;
+      case SubmissionOutcomeKind.uncertain:
+        return AppColors.warning;
+      case SubmissionOutcomeKind.confirmedRejection:
+      case SubmissionOutcomeKind.preDispatchFailure:
+      case null:
+        return AppColors.error;
+    }
   }
 
   @override
   Widget build(BuildContext context) {
     final dark = Theme.of(context).brightness == Brightness.dark;
+    final submitBusy = _submitController.isBusy;
+    final submitSubmitting = _submitController.isSubmitting;
+    final consentBusy = _consentController.isBusy;
     Widget body;
 
     if (_loading) {
@@ -417,8 +659,8 @@ class _FeeExtensionScreenState extends State<FeeExtensionScreen> {
                     width: double.infinity,
                     height: 46,
                     child: ElevatedButton(
-                      onPressed: _submitting ? null : _submit,
-                      child: _submitting
+                      onPressed: submitBusy ? null : _submit,
+                      child: submitSubmitting
                           ? const SizedBox(
                               width: 18,
                               height: 18,
@@ -429,7 +671,12 @@ class _FeeExtensionScreenState extends State<FeeExtensionScreen> {
                   ),
                   if (_lastMessage != null) ...[
                     const SizedBox(height: 8),
-                    Text(_lastMessage!, style: AppTextStyles.caption.copyWith(color: AppColors.success)),
+                    Text(
+                      _lastMessage!,
+                      style: AppTextStyles.caption.copyWith(
+                        color: _outcomeColor(_lastKind),
+                      ),
+                    ),
                   ],
                   if (head != null) const SizedBox.shrink(),
                 ],
@@ -571,8 +818,15 @@ class _FeeExtensionScreenState extends State<FeeExtensionScreen> {
                         Align(
                           alignment: Alignment.centerRight,
                           child: TextButton(
-                            onPressed: () => _consent(r.requestId),
-                            child: const Text('Confirm extension'),
+                            onPressed:
+                                consentBusy ? null : () => _consent(r.requestId),
+                            child: _pendingConsentId == r.requestId
+                                ? const SizedBox(
+                                    width: 16,
+                                    height: 16,
+                                    child: CircularProgressIndicator(strokeWidth: 2),
+                                  )
+                                : const Text('Confirm extension'),
                           ),
                         ),
                     ],

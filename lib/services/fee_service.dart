@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import '../models/fee_models.dart';
 import '../models/model_utils.dart';
 import 'api_client.dart';
@@ -167,7 +169,10 @@ class FeeService {
   }
 
   /// mobileapi `POST /api/Student/SaveFeeConsent` body `{feePayDate, feeBalance}`.
-  Future<String> saveFeeConsent({
+  ///
+  /// Raw response variant used by the safety-classified screen flow so the
+  /// `{message}`-only contract is never mistaken for verified success.
+  Future<dynamic> saveFeeConsentRaw({
     required String feePayDate,
     required String feeBalance,
   }) async {
@@ -175,20 +180,56 @@ class FeeService {
       'feePayDate': feePayDate,
       'feeBalance': feeBalance,
     });
+    unawaited(_invalidateFeeBalanceCache());
+    return data;
+  }
+
+  /// Best-effort cache invalidation after a successful consent mutation.
+  /// Cache cleanup never changes the classified submission outcome.
+  Future<void> _invalidateFeeBalanceCache() async {
+    try {
+      final key = await _api.cacheKey('fee_balance');
+      await Zone.root.run(() => _cache.invalidate(key));
+    } catch (_) {
+      // Best-effort only.
+    }
+  }
+
+  /// Legacy string wrapper preserved for existing callers/tests.
+  Future<String> saveFeeConsent({
+    required String feePayDate,
+    required String feeBalance,
+  }) async {
+    final data = await saveFeeConsentRaw(
+      feePayDate: feePayDate,
+      feeBalance: feeBalance,
+    );
     final root = asMap(data);
-    await _cache.invalidate(await _api.cacheKey('fee_balance'));
     return asString(root?['message'], 'Submitted');
   }
 
   /// mobileapi `POST /api/Student/FeeUndertaking` body `{FeeBalance, Remarks}`.
+  ///
+  /// Raw response variant used by the safety-classified screen flow.
+  Future<dynamic> submitFeeUndertakingRaw({
+    required String feeBalance,
+    required String remarks,
+  }) {
+    return _mobilePost('/api/Student/FeeUndertaking', body: {
+      'FeeBalance': feeBalance,
+      'Remarks': remarks,
+    });
+  }
+
+  /// Legacy string wrapper preserved for existing callers/tests.
   Future<String> submitFeeUndertaking({
     required String feeBalance,
     required String remarks,
   }) async {
-    final data = await _mobilePost('/api/Student/FeeUndertaking', body: {
-      'FeeBalance': feeBalance,
-      'Remarks': remarks,
-    });
+    final data = await submitFeeUndertakingRaw(
+      feeBalance: feeBalance,
+      remarks: remarks,
+    );
     final root = asMap(data);
     return asString(root?['message'], 'Submitted');
   }

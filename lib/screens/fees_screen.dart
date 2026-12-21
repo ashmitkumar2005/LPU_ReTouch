@@ -38,6 +38,7 @@ class _FeesScreenState extends State<FeesScreen> {
   String? _selectedYear;
   List<FeeStatementRow> _statement = const [];
   bool _statementLoading = false;
+  int _statementGeneration = 0;
 
   @override
   void initState() {
@@ -51,8 +52,7 @@ class _FeesScreenState extends State<FeesScreen> {
       Future<T?> safe<T>(Future<T> Function() f) async {
         try {
           return await f();
-        } catch (e) {
-          debugPrint('[FEES] partial failure: $e');
+        } catch (_) {
           return null;
         }
       }
@@ -76,7 +76,7 @@ class _FeesScreenState extends State<FeesScreen> {
       }
 
       if (yearData == null && results[0] == null && results[1] == null) {
-        throw Exception('Could not load fee data. Check your connection and try again.');
+        throw StateError('fee_load_failed');
       }
 
       if (!mounted) return;
@@ -88,10 +88,10 @@ class _FeesScreenState extends State<FeesScreen> {
         _statement = statement;
         _loading = false;
       });
-    } catch (e) {
+    } catch (_) {
       if (!mounted) return;
       setState(() {
-        _error = e.toString();
+        _error = 'Could not load fee data. Check your connection and try again.';
         _loading = false;
       });
     }
@@ -99,30 +99,33 @@ class _FeesScreenState extends State<FeesScreen> {
 
   Future<void> _selectYear(String year) async {
     if (year == _selectedYear) return;
+    final generation = ++_statementGeneration;
     setState(() {
       _selectedYear = year;
       _statementLoading = true;
     });
     try {
       final rows = await _service.fetchFeeStatement(year);
-      if (!mounted) return;
+      if (!mounted || generation != _statementGeneration) return;
       setState(() {
         _statement = rows;
         _statementLoading = false;
       });
-    } catch (e) {
-      if (!mounted) return;
+    } catch (_) {
+      if (!mounted || generation != _statementGeneration) return;
       setState(() {
         _statement = const [];
         _statementLoading = false;
       });
-      _snack('Could not load $year statement: $e');
+      _snack('Could not load fee statement. Please try again.');
     }
   }
 
   void _snack(String msg) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
+    final messenger = ScaffoldMessenger.of(context);
+    messenger.clearSnackBars();
+    messenger.showSnackBar(
       SnackBar(content: Text(msg), behavior: SnackBarBehavior.floating),
     );
   }

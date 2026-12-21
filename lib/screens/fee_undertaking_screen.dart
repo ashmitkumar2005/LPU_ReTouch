@@ -1,10 +1,12 @@
 import 'package:flutter/material.dart';
 
+import '../core/submission/finance/finance_safety.dart';
+import '../core/submission/submission_controller.dart';
+import '../core/submission/submission_outcome.dart';
 import '../core/theme/app_text_styles.dart';
 import '../core/theme/design_tokens.dart';
 import '../models/fee_models.dart';
 import '../models/model_utils.dart';
-import '../services/api_client.dart';
 import '../services/auth_service.dart';
 import '../services/fee_service.dart';
 import '../widgets/dynamic_fields.dart';
@@ -12,6 +14,8 @@ import '../widgets/error_retry_widget.dart';
 import '../widgets/neumorphic_surface.dart';
 import '../widgets/shimmer_loading.dart';
 import '../widgets/sub_page_scaffold.dart';
+
+enum _UncertainAction { cancel, checkStatus, continueAnyway }
 
 /// Undertaking for pending fee + fee consent.
 ///
@@ -31,15 +35,25 @@ class _FeeUndertakingScreenState extends State<FeeUndertakingScreen> {
   final AuthService _auth = AuthService();
   final TextEditingController _otherCtrl = TextEditingController();
 
+  final SubmissionController _undertakingController = SubmissionController();
+  final SubmissionController _consentController = SubmissionController();
+
   bool _loading = true;
-  bool _submitting = false;
   String? _error;
 
   FeeBalanceInfo? _balance;
   Map<String, dynamic> _user = const {};
 
   String? _remarks;
+  bool _agreed = false;
   String? _resultMessage;
+  SubmissionOutcomeKind? _resultKind;
+  String? _consentMessage;
+  SubmissionOutcomeKind? _consentKind;
+
+  final Set<String> _submittedUndertakingKeys = {};
+  final Set<String> _confirmedConsentKeys = {};
+  int _balanceGeneration = 0;
 
   /// Exact options from the official undertaking template (`8892.…js`).
   static const List<(String, String)> _reasons = [
@@ -55,35 +69,71 @@ class _FeeUndertakingScreenState extends State<FeeUndertakingScreen> {
   @override
   void initState() {
     super.initState();
+    _undertakingController.addListener(_onControllerChanged);
+    _consentController.addListener(_onControllerChanged);
     _load();
   }
 
   @override
   void dispose() {
+    _undertakingController.removeListener(_onControllerChanged);
+    _consentController.removeListener(_onControllerChanged);
+    _undertakingController.dispose();
+    _consentController.dispose();
     _otherCtrl.dispose();
     super.dispose();
   }
 
+  void _onControllerChanged() {
+    if (mounted) setState(() {});
+  }
+
   Future<void> _load({bool forceRefresh = false}) async {
+    final generation = ++_balanceGeneration;
     if (mounted) setState(() { _loading = true; _error = null; });
     try {
       final user = await _auth.getUser() ?? const <String, dynamic>{};
       FeeBalanceInfo? bal;
       try {
         bal = await _service.fetchFeeBalance(forceRefresh: forceRefresh);
-      } catch (e) {
-        debugPrint('[UNDERTAKING] balance fetch failed: $e');
+      } catch (_) {
+        // Balance refresh is read-only; keep the existing local state.
       }
-      if (!mounted) return;
+      if (!mounted || generation != _balanceGeneration) return;
       setState(() {
         _user = user;
         _balance = bal;
         _loading = false;
       });
-    } catch (e) {
-      if (!mounted) return;
-      setState(() { _error = e.toString(); _loading = false; });
+    } catch (_) {
+      if (!mounted || generation != _balanceGeneration) return;
+      setState(() {
+        _error = 'Could not load fee details. Please try again.';
+        _loading = false;
+      });
     }
+  }
+
+  /// Best-effort read-only status refresh. Returns false only when the refresh
+  /// failed; it never changes a settled submission outcome.
+  Future<bool> _refreshBalanceSilent() async {
+    final generation = _balanceGeneration;
+    try {
+      final bal = await _service.fetchFeeBalance(forceRefresh: true);
+      if (!mounted || generation != _balanceGeneration) return true;
+      if (bal != null) setState(() => _balance = bal);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> _checkFeeStatus() async {
+    final ok = await _refreshBalanceSilent();
+    if (!mounted) return;
+    _snack(ok
+        ? 'Fee status refreshed.'
+        : "Couldn't refresh fee status. Please try again later.");
   }
 
   String get _studentName => asString(
@@ -98,58 +148,281 @@ class _FeeUndertakingScreenState extends State<FeeUndertakingScreen> {
     return '${now.day.toString().padLeft(2, '0')}-${now.month.toString().padLeft(2, '0')}-${now.year}';
   }
 
+  Future<_UncertainAction> _showUncertainDialog() async {
+    final result = await showDialog<_UncertainAction>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Previous submission unconfirmed'),
+        content: const Text(
+          'Your previous fee submission could not be verified. Submitting again may '
+          'create a duplicate record. Check your fee status first, or submit anyway.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, _UncertainAction.cancel),
+            child: const Text('Cancel'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, _UncertainAction.checkStatus),
+            child: const Text('Check fee status'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, _UncertainAction.continueAnyway),
+            child: const Text('Submit anyway'),
+          ),
+        ],
+      ),
+    );
+    return result ?? _UncertainAction.cancel;
+  }
+
+  Future<bool> _showConsentConfirmation(
+    String feePayDate,
+    String feeBalance,
+  ) async {
+    final result = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Confirm fee payment date'),
+        content: Text(
+          'Confirm that your pending fee of Rs. $feeBalance will be paid by $feePayDate.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Confirm'),
+          ),
+        ],
+      ),
+    );
+    return result == true;
+  }
+
   Future<void> _submit() async {
+    if (!mounted) return;
+    final controller = _undertakingController;
+    final previous = controller.outcome;
+    if (!controller.beginValidation()) return;
+
     final reason = _remarks;
     if (reason == null) {
+      controller.cancelValidation();
       _snack('Please select reason for pending fee.');
       return;
     }
     final text = reason == 'other' ? _otherCtrl.text.trim() : reason;
     if (reason == 'other' && text.isEmpty) {
+      controller.cancelValidation();
       _snack('Please enter reason for pending fee.');
       return;
     }
+    if (!_agreed) {
+      controller.cancelValidation();
+      _snack('Please confirm that you agree to the undertaking statement.');
+      return;
+    }
 
-    setState(() { _submitting = true; _resultMessage = null; });
+    final balanceSnapshot = _balanceStr;
+    final keySnapshot = '$balanceSnapshot|$text';
+    if (_submittedUndertakingKeys.contains(keySnapshot)) {
+      controller.cancelValidation();
+      _snack(
+        'This fee undertaking was already submitted. Check your fee status before submitting again.',
+      );
+      return;
+    }
+
+    if (previous?.isUncertain == true) {
+      final action = await _showUncertainDialog();
+      if (!mounted) {
+        controller.cancelValidation();
+        return;
+      }
+      if (action == _UncertainAction.cancel) {
+        controller.cancelValidation();
+        return;
+      }
+      if (action == _UncertainAction.checkStatus) {
+        controller.cancelValidation();
+        await _checkFeeStatus();
+        return;
+      }
+    }
+
+    if (!controller.startSubmission()) return;
+
+    SubmissionOutcome outcome;
     try {
-      final msg = await _service.submitFeeUndertaking(
-        feeBalance: _balanceStr,
+      final response = await _service.submitFeeUndertakingRaw(
+        feeBalance: balanceSnapshot,
         remarks: text,
       );
-      if (!mounted) return;
-      setState(() { _resultMessage = msg; });
-      _snack(msg);
+      outcome = classifyFinanceResponse(
+        response,
+        successMessage: kFeeUndertakingSuccessMessage,
+        rejectionFallback: kFeeUndertakingRejectionFallback,
+        uncertainMessage: kFeeUndertakingUncertainMessage,
+      );
     } catch (e) {
-      _snack('Submit failed: $e');
-    } finally {
-      if (mounted) setState(() => _submitting = false);
+      outcome = classifyFinanceError(
+        e,
+        rejectionFallback: kFeeUndertakingRejectionFallback,
+        uncertainMessage: kFeeUndertakingUncertainMessage,
+      );
+    }
+    if (controller.isBusy) controller.complete(outcome);
+    if (!mounted) return;
+
+    setState(() {
+      _resultMessage = outcome.message;
+      _resultKind = outcome.kind;
+    });
+
+    if (!outcome.isSuccess) {
+      _snack(outcome.message);
+      return;
+    }
+
+    _submittedUndertakingKeys.add(keySnapshot);
+    _snack(outcome.message);
+    final refreshed = await _refreshBalanceSilent();
+    if (!mounted) return;
+    if (!refreshed) {
+      _snack(
+        '$kFeeUndertakingSuccessMessage Fee status could not be refreshed; pull to refresh to check it.',
+      );
     }
   }
 
   Future<void> _saveConsent() async {
+    if (!mounted) return;
+    final controller = _consentController;
+    final previous = controller.outcome;
+    if (!controller.beginValidation()) return;
+
     final b = _balance;
-    if (b == null || b.lastDate.isEmpty) {
+    if (b == null || b.lastDate.trim().isEmpty || b.balance.trim().isEmpty) {
+      controller.cancelValidation();
       _snack('No fee due date available.');
       return;
     }
+    final balanceSnapshot = b.balance;
+    final dateSnapshot = b.lastDate;
+    final keySnapshot = '$balanceSnapshot|$dateSnapshot';
+    if (_confirmedConsentKeys.contains(keySnapshot)) {
+      controller.cancelValidation();
+      _snack('Fee payment date is already confirmed.');
+      return;
+    }
+
+    if (previous?.isUncertain == true) {
+      final action = await _showUncertainDialog();
+      if (!mounted) {
+        controller.cancelValidation();
+        return;
+      }
+      if (action == _UncertainAction.cancel) {
+        controller.cancelValidation();
+        return;
+      }
+      if (action == _UncertainAction.checkStatus) {
+        controller.cancelValidation();
+        await _checkFeeStatus();
+        return;
+      }
+    } else {
+      final confirmed = await _showConsentConfirmation(
+        dateSnapshot,
+        balanceSnapshot,
+      );
+      if (!mounted) {
+        controller.cancelValidation();
+        return;
+      }
+      if (!confirmed) {
+        controller.cancelValidation();
+        return;
+      }
+    }
+
+    if (!controller.startSubmission()) return;
+
+    SubmissionOutcome outcome;
     try {
-      final msg = await _service.saveFeeConsent(feePayDate: b.lastDate, feeBalance: b.balance);
-      _snack(msg);
+      final response = await _service.saveFeeConsentRaw(
+        feePayDate: dateSnapshot,
+        feeBalance: balanceSnapshot,
+      );
+      outcome = classifyFinanceResponse(
+        response,
+        successMessage: kFeeConsentSuccessMessage,
+        rejectionFallback: kFeeConsentRejectionFallback,
+        uncertainMessage: kFeeConsentUncertainMessage,
+      );
     } catch (e) {
-      _snack('Consent failed: $e');
+      outcome = classifyFinanceError(
+        e,
+        rejectionFallback: kFeeConsentRejectionFallback,
+        uncertainMessage: kFeeConsentUncertainMessage,
+      );
+    }
+    if (controller.isBusy) controller.complete(outcome);
+    if (!mounted) return;
+
+    setState(() {
+      _consentMessage = outcome.message;
+      _consentKind = outcome.kind;
+    });
+
+    if (!outcome.isSuccess) {
+      _snack(outcome.message);
+      return;
+    }
+
+    _confirmedConsentKeys.add(keySnapshot);
+    _snack(outcome.message);
+    final refreshed = await _refreshBalanceSilent();
+    if (!mounted) return;
+    if (!refreshed) {
+      _snack(
+        '$kFeeConsentSuccessMessage Fee status could not be refreshed; pull to refresh to check it.',
+      );
     }
   }
 
   void _snack(String msg) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
+    final messenger = ScaffoldMessenger.of(context);
+    messenger.clearSnackBars();
+    messenger.showSnackBar(
       SnackBar(content: Text(msg), behavior: SnackBarBehavior.floating),
     );
+  }
+
+  Color _outcomeColor(SubmissionOutcomeKind? kind) {
+    switch (kind) {
+      case SubmissionOutcomeKind.confirmedSuccess:
+        return AppColors.success;
+      case SubmissionOutcomeKind.uncertain:
+        return AppColors.warning;
+      case SubmissionOutcomeKind.confirmedRejection:
+      case SubmissionOutcomeKind.preDispatchFailure:
+      case null:
+        return AppColors.error;
+    }
   }
 
   @override
   Widget build(BuildContext context) {
     final dark = Theme.of(context).brightness == Brightness.dark;
+    final undertakingBusy = _undertakingController.isBusy;
+    final undertakingSubmitting = _undertakingController.isSubmitting;
+    final consentBusy = _consentController.isBusy;
+    final consentSubmitting = _consentController.isSubmitting;
     Widget body;
 
     if (_loading) {
@@ -207,11 +480,26 @@ class _FeeUndertakingScreenState extends State<FeeUndertakingScreen> {
                     SizedBox(
                       width: double.infinity,
                       child: OutlinedButton.icon(
-                        onPressed: _saveConsent,
-                        icon: const Icon(Icons.verified_outlined, size: 18),
+                        onPressed: consentBusy ? null : _saveConsent,
+                        icon: consentSubmitting
+                            ? const SizedBox(
+                                width: 16,
+                                height: 16,
+                                child: CircularProgressIndicator(strokeWidth: 2),
+                              )
+                            : const Icon(Icons.verified_outlined, size: 18),
                         label: Text('Confirm fee payment date (${_balance!.lastDate})'),
                       ),
                     ),
+                    if (_consentMessage != null) ...[
+                      const SizedBox(height: 6),
+                      Text(
+                        _consentMessage!,
+                        style: AppTextStyles.caption.copyWith(
+                          color: _outcomeColor(_consentKind),
+                        ),
+                      ),
+                    ],
                   ],
                 ],
               ),
@@ -262,7 +550,9 @@ class _FeeUndertakingScreenState extends State<FeeUndertakingScreen> {
                       contentPadding: EdgeInsets.zero,
                       value: r.$1,
                       groupValue: _remarks,
-                      onChanged: (v) => setState(() => _remarks = v),
+                      onChanged: undertakingBusy
+                          ? null
+                          : (v) => setState(() => _remarks = v),
                       title: Text(r.$2, style: AppTextStyles.body.copyWith(fontSize: 13)),
                     ),
                   if (_remarks == 'other')
@@ -270,6 +560,7 @@ class _FeeUndertakingScreenState extends State<FeeUndertakingScreen> {
                       padding: const EdgeInsets.only(top: 4),
                       child: TextField(
                         controller: _otherCtrl,
+                        enabled: !undertakingBusy,
                         maxLines: 3,
                         decoration: const InputDecoration(hintText: 'Enter your reason here'),
                       ),
@@ -290,13 +581,26 @@ class _FeeUndertakingScreenState extends State<FeeUndertakingScreen> {
                     'as notified by the University.',
                     style: AppTextStyles.caption.copyWith(height: 1.4),
                   ),
+                  CheckboxListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    controlAffinity: ListTileControlAffinity.leading,
+                    value: _agreed,
+                    onChanged: undertakingBusy
+                        ? null
+                        : (v) => setState(() => _agreed = v ?? false),
+                    title: Text(
+                      'I have read and agree to the undertaking statement.',
+                      style: AppTextStyles.caption.copyWith(fontSize: 12),
+                    ),
+                  ),
                   const SizedBox(height: AppSpacing.md),
                   SizedBox(
                     width: double.infinity,
                     height: 46,
                     child: ElevatedButton(
-                      onPressed: _submitting ? null : _submit,
-                      child: _submitting
+                      onPressed: undertakingBusy ? null : _submit,
+                      child: undertakingSubmitting
                           ? const SizedBox(
                               width: 18,
                               height: 18,
@@ -308,7 +612,12 @@ class _FeeUndertakingScreenState extends State<FeeUndertakingScreen> {
                   ),
                   if (_resultMessage != null) ...[
                     const SizedBox(height: 8),
-                    Text(_resultMessage!, style: AppTextStyles.caption.copyWith(color: AppColors.success)),
+                    Text(
+                      _resultMessage!,
+                      style: AppTextStyles.caption.copyWith(
+                        color: _outcomeColor(_resultKind),
+                      ),
+                    ),
                   ],
                 ],
               ),
